@@ -14,7 +14,7 @@ const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 
 for (const f of await readdir('src')) if ((await stat(`src/${f}`)).mtimeMs > (await stat('app.js')).mtimeMs) throw new Error(`src/${f} is newer than the build. Run: node build.mjs`);
 const server = http.createServer(async (q, s) => { const f = q.url === '/' ? '/index.html' : q.url.split('?')[0]; try { const b = await readFile(`.${f}`); s.writeHead(200, { 'content-type': types[f.split('.').pop()] || 'text/plain' }); s.end(b); } catch { s.writeHead(404); s.end(); } });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const url = `http://127.0.0.1:${server.address().port}/`;
+const url = process.env.APP_URL || `http://127.0.0.1:${server.address().port}/`; // APP_URL tests the published site
 const browser = await chromium.launch({ channel: 'chrome' });
 await mkdir('test/output', { recursive: true });
 const sha = (b) => createHash('sha256').update(b).digest('hex');
