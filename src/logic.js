@@ -50,7 +50,7 @@ export function requirementList(job) {
 
 /** Changes only when the AI would need to read the resumes again. */
 export const aiSignature = (job) =>
-  JSON.stringify([job.title.trim().toLowerCase(), job.similar.map((s) => s.toLowerCase()), requirementList(job).map((r) => [r.id, r.text])]);
+  JSON.stringify([job.engine || 'free', job.title.trim().toLowerCase(), job.similar.map((s) => s.toLowerCase()), requirementList(job).map((r) => [r.id, r.text])]);
 
 export function validateJob(job) {
   const errors = [];
@@ -199,6 +199,7 @@ export function evaluate(an, job, today = new Date()) {
   }
   if (exp.info.badDates) warnings.push('Some job dates do not make sense - please check');
   if (an.hidden_instructions) warnings.push('This resume contains text that tries to instruct the screening tool. It was ignored.');
+  if (an.scanned) warnings.push('Read from a scan or photo - check the name, phone and email against the resume');
   if (!an.name && !an.phone && !an.email) warnings.push('No name or contact details found');
 
   let group = 'matched', groupReason = an.profile_reason;

@@ -6,15 +6,18 @@
   "scripts": {
     "build": "node build.mjs",
     "samples": "node test/make-samples.mjs",
-    "test": "node --test test/logic.test.mjs",
-    "test:app": "node test/e2e.mjs"
+    "test": "node --test test/logic.test.mjs test/layouts.test.mjs",
+    "test:app": "node build.mjs && node test/pdf-layouts.mjs && node test/e2e.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
+    "@tesseract.js-data/eng": "^1.0.0",
     "buffer": "^6.0.3",
     "events": "^3.3.0",
     "jszip": "^3.10.2",
+    "pdfjs-dist": "^6.5.438",
     "stream-browserify": "^3.0.0",
+    "tesseract.js": "^7.0.0",
     "word-extractor": "^1.0.4"
   },
   "devDependencies": {

@@ -1,6 +1,7 @@
 // All contact with the Claude API is in this file.
 import Anthropic from '@anthropic-ai/sdk';
 import { requirementList, checkAnalysis } from './logic.js';
+import { prepare } from './files.js';
 
 // Prices in US dollars per million tokens (December 2026). Used only for the cost display.
 export const MODELS = {
@@ -110,6 +111,8 @@ export class Reader {
     const text = res.content.filter((b) => b.type === 'text').at(-1)?.text;
     try { return { data: JSON.parse(text) }; } catch { return { problem: 'reply was not complete' }; }
   }
+
+  async read(job, rec, blob, second) { return this.readResume(job, (await prepare(blob, rec.fileName)).blocks, second); }
 
   async readResume(job, blocks, second, signal) {
     const system = [{ type: 'text', text: `${RULES}\n\n${positionText(job)}`, cache_control: { type: 'ephemeral' } }];

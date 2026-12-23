@@ -2,6 +2,7 @@ import { blankJob, validateJob, aiSignature, assign, GROUPS, GROUP_WORD, WEIGHT_
 import * as store from './store.js';
 import { hashOf, prepare, isSystemFile, extOf, mimeOf, ACCEPTED } from './files.js';
 import { Reader, MODELS, DEFAULT_MODEL, costOf, estimateCost } from './ai.js';
+import { LocalReader } from './local.js';
 import { Runner } from './runner.js';
 import { bundle, saveToFolder, saveAsZip, inReportOrder } from './export.js';
 
@@ -37,14 +38,14 @@ function ask(title, text, yes, onYes, danger) {
 }
 
 // ---------- state ----------
-const S = { view: 'job', job: blankJob(), screened: null, jobs: [], records: [], model: DEFAULT_MODEL, spent: 0, runner: null, adding: null, group: 'all', search: '', nat: '', sort: null, showErrors: false, stop: '' };
+const S = { view: 'job', job: blankJob(), screened: null, jobs: [], records: [], engine: 'free', model: DEFAULT_MODEL, spent: 0, saved: true, runner: null, adding: null, group: 'all', search: '', nat: '', sort: null, showErrors: false, stop: '' };
 const running = () => !!S.runner;
 const activeJob = () => (S.screened && aiSignature(S.screened) !== aiSignature(S.job) ? S.screened : S.job);
 const stale = () => !!S.screened && aiSignature(S.screened) !== aiSignature(S.job);
 let result = null;
 const compute = () => (result = assign(S.records, activeJob()));
 let jobTimer;
-function jobChanged() { clearTimeout(jobTimer); jobTimer = setTimeout(() => store.setMeta('job', S.job), 250); drawSteps(); }
+function jobChanged() { S.job.engine = S.engine; clearTimeout(jobTimer); jobTimer = setTimeout(() => store.setMeta('job', S.job), 250); drawSteps(); }
 
 // ---------- steps ----------
 const VIEWS = { job: '1. Requirements', files: '2. Resumes', run: '3. Screening', results: '4. Results' };
@@ -59,17 +60,18 @@ function draw() {
 }
 /** Shown until an API key is saved, so a new person knows exactly what to do. */
 function welcome() {
-  if (store.keyStore.get()) return null;
-  return h('section', { class: 'card first' }, h('h2', {}, 'First time here? Set up once, in about 5 minutes'),
+  if (S.engine === 'free' || store.keyStore.get()) return null;
+  return h('section', { class: 'card first' }, h('h2', {}, 'Claude AI needs an API key'),
     h('ol', {}, h('li', {}, 'Get a Claude API key. If a colleague invited you, ask them for a key made for you. Otherwise sign in to the ', h('a', { href: 'https://platform.claude.com', target: '_blank', rel: 'noopener noreferrer' }, 'Claude Console'), ', add credit, open API keys and create one.'),
       h('li', {}, 'Press the button below, paste the key, tick "Remember on this computer" if only you use it, then press "Check and save".'),
       h('li', {}, 'Enter your requirements, add the resumes and start.')),
-    h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => settings() }, 'Add my API key'), h('button', { onclick: help }, 'How it works')));
+    h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => settings() }, 'Add my API key'), h('button', { onclick: () => useEngine('free') }, 'Use the free reader instead')));
 }
+async function useEngine(k) { S.engine = k; await store.setMeta('engine', k); jobChanged(); draw(); }
 const help = () => dialog([h('h2', {}, 'How it works'),
-  h('ol', {}, ['Requirements: say who you are hiring. Mark each requirement Must Have, Nice to Have or Ignore.', 'Resumes: drop all files or a whole folder. PDF, Word, JPG and PNG.', 'Screening: check the cost, press Start and keep the tab open. If it stops, open this page again and press Resume.', 'Results: check Needs Review and Failed to Read yourself, then press Save Shortlist and choose a folder.'].map((t) => h('li', {}, t))),
-  h('p', {}, 'Your resumes, results and key stay in your own browser. Nobody else who uses this link can see them. Resumes are sent only to Anthropic for reading.'),
-  h('p', {}, 'The AI can make mistakes. Always read the resume before you decide about a person.'),
+  h('ol', {}, ['Requirements: say who you are hiring. Mark each requirement Must Have, Nice to Have or Ignore.', 'Resumes: drop all files or a whole folder. PDF, Word, JPG and PNG.', 'Screening: press Start and keep the tab open.', 'Results: check Needs Review and Failed to Read yourself, then press Save Shortlist and choose a folder. Do this before you close the tab.'].map((t) => h('li', {}, t))),
+  h('p', {}, 'It is free. Resumes are read on your own computer and are not uploaded. They disappear when you close or refresh the tab, and nobody else who uses this link can see them.'),
+  h('p', {}, 'The tool can make mistakes. Always read the resume before you decide about a person.'),
   h('p', { class: 'mute small' }, 'Use Chrome or Edge on a computer, in a normal window and not a private one.'), h('button', { class: 'main', onclick: closeDialog }, 'Close')]);
 
 // ---------- 1. requirements ----------
@@ -119,7 +121,7 @@ function jobView() {
     h('div', { class: 'row between' }, h('div', {}, h('h1', {}, 'Who are you hiring?'), h('p', { class: 'mute' }, 'Set the requirements first. Every resume is compared with what you enter here.')),
       h('div', { class: 'row' },
         S.jobs.length ? h('select', { 'aria-label': 'Open a saved position', disabled: running(), onchange: (e) => openJob(e.target.value) }, h('option', { value: '' }, 'Open a saved position…'), S.jobs.map((x) => h('option', { value: x.id }, x.title))) : null,
-        h('button', { onclick: pasteJD, disabled: running() }, 'Fill from job description'))),
+        S.engine === 'ai' ? h('button', { onclick: pasteJD, disabled: running() }, 'Fill from job description') : null)),
     running() ? h('div', { class: 'note' }, 'Screening is running. Pause it to change the requirements.') : null,
     h('section', { class: 'card' },
       h('div', { class: 'field' }, h('div', { class: 'lab' }, 'Job title'), textInput(j, 'title', 'Job title', 'e.g. Accountant'), h('span', { class: 'mute small' }, 'Required')),
@@ -138,7 +140,7 @@ function jobView() {
     h('details', { class: 'card', open: j.nationality.on }, h('summary', {}, 'Nationality filter and rating weights'),
       h('h3', {}, 'Nationality filter'),
       h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: j.nationality.on, disabled: running(), onchange: (e) => { j.nationality.on = e.target.checked; jobChanged(); } }), 'Only select these nationalities automatically'),
-      h('p', { class: 'mute small' }, 'Off by default. It never changes a rating or rejects anyone, and the AI is not told about it. UAE law restricts discrimination by national origin, so check that you have a lawful reason before using it.'),
+      h('p', { class: 'mute small' }, 'Off by default. It never changes a rating or rejects anyone, and it is not used when reading resumes. UAE law restricts discrimination by national origin, so check that you have a lawful reason before using it.'),
       chips(j.nationality.items, 'Nationalities, as country names', 'Country name, e.g. India, then Enter'),
       h('h3', {}, 'Rating weights'), h('p', { class: 'mute small' }, 'Requirements that are ignored or empty are left out, and the rest are balanced to 100%.'), h('div', { class: 'weights' }, weights)),
     S.showErrors && errors.length ? h('div', { class: 'note bad', role: 'alert' }, 'Before you continue:', h('ul', {}, errors.map((e) => h('li', {}, e)))) : null,
@@ -193,15 +195,14 @@ async function addFiles(list) {
       else {
         known.add(`${path}|${hash}`);
         const rec = { id: crypto.randomUUID(), fileName: file.name, path, size: file.size, modified: file.lastModified, hash, order: order++, status: 'pending', a1: null, a2: null };
-        // Store a real copy, so the resume stays available if the original is moved.
-        await store.addRecord(rec, new Blob([await file.arrayBuffer()], { type: mimeOf(file.name) }));
+        // Kept in memory only, and gone when the tab closes.
+        store.addFile(rec.id, new Blob([await file.arrayBuffer()], { type: mimeOf(file.name) }));
         S.records.push(rec);
       }
-    } catch (e) { lost.push(`${path} (${e.name === 'QuotaExceededError' ? 'this computer is out of space' : e.message})`); }
+    } catch (e) { lost.push(`${path} (${e.message})`); }
     if (++S.adding.done % 10 === 0) draw();
   }
-  S.adding = null; S.lost = lost;
-  navigator.storage?.persist?.();
+  S.adding = null; S.lost = lost; S.saved = false;
   draw();
   toast([`${plural(files.length - again - lost.length, 'resume')} added.`, again && `${again} already in the list.`, skipped.length && `${plural(skipped.length, 'Windows system file')} left out.`].filter(Boolean).join(' '));
 }
@@ -225,19 +226,20 @@ function filesView() {
   h('h2', {}, S.adding ? `Adding ${S.adding.done} of ${S.adding.total}…` : 'Drop resumes or a whole folder here'), h('p', { class: 'mute' }, 'PDF, Word, JPG and PNG, including scans. 200 or more at once is fine.'),
   h('div', { class: 'row center' }, h('button', { class: 'main', disabled: !!S.adding || running(), onclick: () => pick(false) }, 'Choose files'), h('button', { disabled: !!S.adding || running(), onclick: () => pick(true) }, 'Choose a folder')));
   const odd = S.records.filter((r) => !ACCEPTED.includes(extOf(r.fileName)));
-  return [h('h1', {}, `Resumes for ${S.job.title}`), h('p', { class: 'mute' }, 'Files stay in this browser. They are sent only to the Claude API for reading.'), running() ? h('div', { class: 'note' }, 'Screening is running. Pause it to add more resumes.') : null, drop, h('br'),
+  return [h('h1', {}, `Resumes for ${S.job.title}`), h('p', { class: 'mute' }, S.engine === 'free' ? 'Resumes stay on this computer. They are not uploaded, and they disappear when you close or refresh this tab.' : 'Resumes are sent to the Claude API for reading. The app forgets them when you close or refresh this tab.'), running() ? h('div', { class: 'note' }, 'Screening is running. Pause it to add more resumes.') : null, drop, h('br'),
     S.lost?.length ? h('div', { class: 'note bad', role: 'alert' }, `${plural(S.lost.length, 'file')} could not be added:`, h('ul', {}, S.lost.map((x) => h('li', {}, x)))) : null,
     odd.length ? h('div', { class: 'note' }, `${plural(odd.length, 'file')} may not be a supported type. The app will check and list any it cannot read.`) : null,
     S.records.length ? h('section', { class: 'card' }, h('div', { class: 'row between' }, h('h2', {}, `${plural(S.records.length, 'file')} uploaded`), h('button', { class: 'danger', disabled: running() || !!S.adding, onclick: clearBatch }, 'Remove all and start a new batch')),
       h('ul', { class: 'list' }, S.records.map((r) => h('li', {}, r.path, h('span', { class: 'mute' }, `${Math.max(1, Math.round(r.size / 1024))} KB`))))) : null,
     h('div', { class: 'actions row' }, h('button', { class: 'main', disabled: !S.records.length || !!S.adding, onclick: () => go('run') }, 'Continue'), h('button', { onclick: () => go('job') }, 'Back'))];
 }
-const clearBatch = () => ask('Remove all resumes?', 'This removes the resumes and results from this browser. Your original files and saved positions are not touched. Save your shortlist first if you need it.', 'Remove all', async () => {
-  await store.clearBatch(); S.records = []; S.screened = null; S.spent = 0; S.stop = ''; await store.setMeta('screened', null); await store.setMeta('spent', 0); go('files');
+const clearBatch = () => ask('Remove all resumes?', 'This removes the resumes and results from the app. Your original files and saved positions are not touched. Save your shortlist first if you need it.', 'Remove all', async () => {
+  store.clearBatch(); S.local?.close(); S.local = null; S.records = []; S.screened = null; S.spent = 0; S.stop = ''; S.saved = true; go('files');
 }, true);
 
 // ---------- 3. screening ----------
-const reader = () => new Reader(store.keyStore.get(), S.model, (u, m) => { S.spent += costOf(u, m); store.setMeta('spent', S.spent); });
+const reader = () => new Reader(store.keyStore.get(), S.model, (u, m) => { S.spent += costOf(u, m); });
+const makeReader = () => (S.engine === 'free' ? (S.local ??= new LocalReader()) : reader());
 const summary = (job) => {
   const IMP = { must: 'Must Have', nice: 'Nice to Have' };
   const exp = ['relevant', 'total', 'gcc'].filter((k) => job[k].imp !== 'ignore').map((k) => [LABELS[k][0], [job[k].min && `at least ${job[k].min} years`, job[k].max && `at most ${job[k].max} years`].filter(Boolean).join(', ') || 'more is better', job[k].imp]);
@@ -246,16 +248,15 @@ const summary = (job) => {
 };
 async function start() {
   if (running()) return;
-  if (!store.keyStore.get()) return settings('Add your Claude API key to start.');
-  if (!navigator.locks) return launch();
-  navigator.locks.request('accel-hr-run', { ifAvailable: true }, (lock) => (lock ? launch() : toast('Screening is already running in another tab.')));
+  if (S.engine === 'ai' && !store.keyStore.get()) return settings('Add your Claude API key to start.');
+  launch();
 }
 async function launch() {
   S.stop = '';
-  S.screened = structuredClone(S.job); await store.setMeta('screened', S.screened);
+  S.job.engine = S.engine; S.screened = structuredClone(S.job); S.saved = false;
   let last = 0, timer = null;
   const refresh = () => { timer = null; last = Date.now(); if (S.view === 'run') draw(); else drawSteps(); };
-  S.runner = new Runner({ reader: reader(), job: S.screened, records: S.records, getFile: store.getFile, save: ({ busy, ...r }) => store.saveRecord(r), onChange: () => { timer ??= setTimeout(refresh, Math.max(0, 400 - (Date.now() - last))); } });
+  S.runner = new Runner({ reader: makeReader(), parallel: S.engine === 'free' ? 3 : 4, job: S.screened, records: S.records, getFile: store.getFile, save: async () => {}, onChange: () => { timer ??= setTimeout(refresh, Math.max(0, 400 - (Date.now() - last))); } });
   draw();
   let end = 'paused';
   try { end = await S.runner.run(); S.stop = S.runner.stopReason || ''; } catch (e) { S.stop = `Screening stopped: ${e.message}`; }
@@ -264,8 +265,8 @@ async function launch() {
 }
 async function retryFailed() {
   for (const r of S.records) {
-    if (r.status === 'failed' && !r.unreadable) { r.status = 'pending'; r.error = ''; await store.saveRecord(r); }
-    if (r.a2error) { r.a2error = ''; await store.saveRecord(r); }
+    if (r.status === 'failed' && !r.unreadable) { r.status = 'pending'; r.error = ''; }
+    if (r.a2error) { r.a2error = ''; }
   }
   S.view = 'run'; start(); draw();
 }
@@ -277,9 +278,9 @@ function runView() {
   if (running()) {
     const p = S.runner, second = p.phase === 'second';
     const bad = S.records.filter((r) => r.status === 'failed').length;
-    return [h('h1', {}, second ? 'Second check' : 'Reading resumes'), h('p', { class: 'mute' }, second ? 'Checking rejected, other-profile and nearly shortlisted resumes again, so nobody suitable is missed.' : 'Keep this tab open. If it closes, finished work is kept and you can carry on.'),
+    return [h('h1', {}, second ? 'Second check' : 'Reading resumes'), h('p', { class: 'mute' }, second ? 'Checking rejected, other-profile and nearly shortlisted resumes again, so nobody suitable is missed.' : 'Keep this tab open. Closing or refreshing it removes the resumes and results.'),
       h('section', { class: 'card' }, h('progress', { max: total, value: second ? total : done, 'aria-label': 'Resumes read' }), h('p', {}, second ? `All ${total} read. ${p.secondLeft} left to check again.` : `${done} of ${total} read`, bad ? `, ${bad} could not be read` : ''),
-        h('p', { class: 'mute small' }, S.records.filter((r) => r.busy).map((r) => r.fileName).join(', ')), h('p', {}, `Cost so far: ${money(S.spent)}`),
+        h('p', { class: 'mute small' }, S.records.filter((r) => r.busy).map((r) => r.fileName).join(', ')), S.engine === 'ai' ? h('p', {}, `Cost so far: ${money(S.spent)}`) : null,
         h('button', { disabled: p.paused, onclick: () => { p.pause(); draw(); } }, p.paused ? 'Pausing after the current resumes…' : 'Pause'))];
   }
   const started = !again && done > 0;
@@ -287,7 +288,7 @@ function runView() {
     S.stop ? h('div', { class: 'note bad', role: 'alert' }, S.stop) : null,
     again ? h('div', { class: 'note' }, 'The requirements changed, so all resumes will be read again. You do not need to upload them again. Changes you made by hand to the last results will be cleared.') : null,
     h('section', { class: 'card' }, h('div', { class: 'row between' }, h('h2', {}, `${S.job.title}: ${plural(total, 'resume')}, shortlist ${S.job.shortlist}`), h('button', { onclick: () => go('job') }, 'Edit requirements')), summary(S.job), S.job.nationality.on && S.job.nationality.items.length ? h('p', { class: 'mute small' }, `Nationality filter: ${S.job.nationality.items.join(', ')}`) : null),
-    h('section', { class: 'card' }, h('h2', {}, 'Cost'), todo ? h('p', {}, `About ${money(low)} to ${money(high)} for ${plural(todo, 'resume')}, charged to your Claude API account. This is an estimate; long resumes cost more.`) : h('p', {}, 'Nothing left to read.'), S.spent ? h('p', { class: 'mute' }, `Spent on this batch so far: ${money(S.spent)}`) : null, h('p', { class: 'mute small' }, `Using ${MODELS[S.model].label}. Change it in Settings.`)),
+    S.engine === 'free' ? h('section', { class: 'card' }, h('h2', {}, 'Free'), h('p', {}, 'No cost and no API key. The resumes are read on this computer and are not uploaded. Scans and photos take a few seconds each.'), h('p', { class: 'mute small' }, 'The free reader works with word lists and patterns, so it can misread some resumes. Unclear ones go to Needs Review, but always open a resume before you decide.')) : h('section', { class: 'card' }, h('h2', {}, 'Cost'), todo ? h('p', {}, `About ${money(low)} to ${money(high)} for ${plural(todo, 'resume')}, charged to your Claude API account. This is an estimate; long resumes cost more.`) : h('p', {}, 'Nothing left to read.'), S.spent ? h('p', { class: 'mute' }, `Spent on this batch so far: ${money(S.spent)}`) : null, h('p', { class: 'mute small' }, `Using ${MODELS[S.model].label}. Change it in Settings.`)),
     h('div', { class: 'actions row' }, h('button', { class: 'main', disabled: jobErrors.length > 0, onclick: start }, started ? (waiting ? 'Resume' : 'Check again for anything unfinished') : 'Start screening'), canOpen('results') ? h('button', { onclick: () => go('results') }, 'See results') : null, h('button', { onclick: () => go('files') }, 'Back'))];
 }
 
@@ -305,7 +306,7 @@ function visibleRows() {
   if (S.sort) { const f = COLS[S.sort.i][1]; rows.sort((a, b) => { const x = f(a), y = f(b); return (x < y ? -1 : x > y ? 1 : 0) * S.sort.dir; }); }
   return rows;
 }
-async function edit(rec, change) { Object.assign(rec, change); const { busy, ...clean } = rec; await store.saveRecord(clean); }
+async function edit(rec, change) { Object.assign(rec, change); S.saved = false; }
 function resultsView() {
   compute();
   const c = result.counts, job = activeJob();
@@ -394,7 +395,7 @@ function saveShortlist() {
   dialog([h('h2', {}, 'Some resumes still need you'), h('p', {}, `There are ${open.join(' and ')}. A suitable person could be among them. They are listed in the Excel report, but their resumes are not saved with the shortlist.`),
     h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => { closeDialog(); S.group = c.review ? 'review' : c.failed ? 'failed' : 'all'; draw(); } }, 'Check them first'), h('button', { onclick: doSave }, 'Save anyway'))]);
 }
-const saved = (n, where) => dialog([h('h2', {}, 'Shortlist saved'), h('p', {}, `${plural(n, 'resume')} and the Excel report for all candidates are in ${where}.`), h('button', { class: 'main', onclick: closeDialog }, 'Done')]);
+const saved = (n, where) => { S.saved = true; dialog([h('h2', {}, 'Shortlist saved'), h('p', {}, `${plural(n, 'resume')} and the Excel report for all candidates are in ${where}.`), h('p', { class: 'mute' }, 'You can close the tab now. The app will forget all the resumes; only the files you saved remain.'), h('button', { class: 'main', onclick: closeDialog }, 'Done')]); };
 
 // ---------- settings ----------
 function settings(message) {
@@ -404,30 +405,34 @@ function settings(message) {
   const msg = h('p', { role: 'alert', class: 'bad-t' }, message && typeof message === 'string' ? message : '');
   const btn = h('button', { class: 'main', onclick: async () => {
     const k = key.value.trim();
+    if (method.value === 'free') { closeDialog(); await useEngine('free'); return; }
     S.model = model.value; await store.setMeta('model', S.model);
-    if (!k) { store.keyStore.clear(); closeDialog(); draw(); return; }
+    if (!k) { msg.textContent = 'Enter an API key, or choose the free reader.'; return; }
     btn.disabled = true; msg.textContent = 'Checking the key…';
-    try { await new Reader(k, S.model).testKey(); store.keyStore.set(k, keep.checked); closeDialog(); draw(); toast(keep.checked ? 'API key works and is saved on this computer.' : 'API key works. It is forgotten when you close this tab.'); } catch (e) { msg.textContent = e.message; btn.disabled = false; }
-  } }, 'Check and save');
-  dialog([h('h2', {}, 'Settings'), msg, h('label', { for: 'api-key' }, 'Claude API key'), key, h('label', { class: 'row pad' }, keep, 'Remember on this computer (do not use on a shared computer)'),
+    try { await new Reader(k, S.model).testKey(); store.keyStore.set(k, keep.checked); closeDialog(); await useEngine('ai'); toast(keep.checked ? 'API key works and is saved on this computer.' : 'API key works. It is forgotten when you close this tab.'); } catch (e) { msg.textContent = e.message; btn.disabled = false; }
+  } }, 'Save');
+  const method = h('select', { id: 'method', onchange: () => { paid.hidden = method.value === 'free'; } }, [['free', 'Free reader, on this computer'], ['ai', 'Claude AI, paid by you (more accurate)']].map(([v, t]) => { const o = h('option', { value: v }, t); o.selected = v === (typeof message === 'string' ? 'ai' : S.engine); return o; }));
+  const paid = h('div', {}, h('label', { for: 'api-key' }, 'Claude API key'), key, h('label', { class: 'row pad' }, keep, 'Remember on this computer (do not use on a shared computer)'),
     h('p', { class: 'mute small' }, 'The key is kept in this browser and sent only to Anthropic. Create one in the Claude Console (platform.claude.com) and set a monthly spending limit there.'),
-    h('label', { for: 'model' }, 'AI model'), h('div', {}, model), h('p', { class: 'mute small' }, 'Resumes are sent to Anthropic for reading. Anthropic can keep API data for up to 30 days.'), h('div', { class: 'row' }, btn, h('button', { onclick: closeDialog }, 'Cancel')),
-    h('h3', {}, 'Data on this computer'), h('button', { class: 'danger', disabled: running(), onclick: () => ask('Clear all data?', 'This removes all resumes, results, saved positions and the API key from this browser. It cannot be undone. Your original files are not touched.', 'Clear all data', async () => { await store.clearEverything(); location.reload(); }, true) }, 'Clear all data')]);
+    h('label', { for: 'model' }, 'AI model'), h('div', {}, model), h('p', { class: 'mute small' }, 'With this method, resumes are sent to Anthropic for reading. Anthropic can keep API data for up to 30 days.'));
+  paid.hidden = method.value === 'free';
+  dialog([h('h2', {}, 'Settings'), msg, h('label', { for: 'method' }, 'How resumes are read'), h('div', { class: 'pad' }, method), paid, h('div', { class: 'row' }, btn, h('button', { onclick: closeDialog }, 'Cancel')),
+    h('h3', {}, 'Data on this computer'), h('button', { class: 'danger', disabled: running(), onclick: () => ask('Clear all data?', 'This removes all resumes, results, saved positions and settings from this browser. It cannot be undone. Your original files are not touched.', 'Clear all data', async () => { S.leaving = true; await store.clearEverything(); location.reload(); }, true) }, 'Clear all data')]);
 }
 
 // ---------- start ----------
 $('settings').onclick = () => settings();
 $('help').onclick = help;
-addEventListener('beforeunload', (e) => { if (running() || S.adding) e.preventDefault(); });
+// Closing the tab removes the resumes, so the browser asks first if the shortlist has not been saved.
+addEventListener('beforeunload', (e) => { if (!S.saved && !S.leaving) e.preventDefault(); });
+addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 for (const t of ['dragover', 'drop']) addEventListener(t, (e) => e.preventDefault()); // a file dropped outside the box must not replace the app
 $('dialog').addEventListener('close', () => { if (!$('dialog').open) $('dialog').replaceChildren(); }); // a new message may already be showing
 (async () => {
   try {
-    [S.jobs, S.records] = [await store.allJobs(), (await store.allRecords()).sort((a, b) => a.order - b.order)];
-    S.job = { ...blankJob(), ...(await store.getMeta('job')) }; S.screened = await store.getMeta('screened') || null;
-    S.model = MODELS[await store.getMeta('model')] ? await store.getMeta('model') : DEFAULT_MODEL; S.spent = await store.getMeta('spent') || 0;
-    if (S.records.length) S.view = S.records.some((r) => r.status === 'pending') ? 'run' : 'results';
-    if (!canOpen(S.view)) S.view = 'job';
+    S.jobs = await store.allJobs(); S.engine = await store.getMeta('engine') === 'ai' ? 'ai' : 'free';
+    S.job = { ...blankJob(), ...(await store.getMeta('job')), engine: S.engine };
+    S.model = MODELS[await store.getMeta('model')] ? await store.getMeta('model') : DEFAULT_MODEL;
   } catch (e) { toast('This browser is blocking storage (private window?). Work will not be kept.'); }
   draw();
 })();

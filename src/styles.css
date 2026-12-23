@@ -54,3 +54,4 @@ dialog.big{width:96vw;max-width:1500px;height:94vh;padding:0;overflow:hidden}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 .center{justify-content:center}.pad{padding:10px 0}.filters{margin-bottom:12px}.filters input{width:300px}.weights{display:grid;gap:8px;max-width:380px}summary{cursor:pointer;font-weight:600;color:var(--ink)}.plain tr{cursor:default}.plain th{width:200px}ul.warn{color:var(--gold)}.pad.mute{padding:20px}
 .first{border:2px solid var(--act)}.first ol,dialog ol{margin:0 0 16px;padding-left:22px}.first li,dialog ol li{margin-bottom:6px}a{color:var(--act)}
+[hidden]{display:none!important}

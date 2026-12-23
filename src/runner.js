@@ -1,6 +1,6 @@
 // Runs the screening: first check for every resume, then the independent second check.
 import { assign, needsRecheck, aiSignature } from './logic.js';
-import { prepare, UnreadableFile } from './files.js';
+import { UnreadableFile } from './files.js';
 import { StopBatch, SlowDown, FileProblem } from './ai.js';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -33,8 +33,7 @@ export class Runner {
     this.phase = 'first';
     this.onChange();
     const first = async (r) => {
-      const { blocks } = await prepare(await this.getFile(r.id), r.fileName);
-      r.a1 = await this.reader.readResume(this.job, blocks, false);
+      r.a1 = await this.reader.read(this.job, r, await this.getFile(r.id), false);
       r.status = 'done'; r.sig = sig; r.error = '';
       await this.save(r);
     };
@@ -55,8 +54,7 @@ export class Runner {
       this.secondLeft = list.length;
       this.onChange();
       await this.pool(list, async (r) => {
-        const { blocks } = await prepare(await this.getFile(r.id), r.fileName);
-        r.a2 = await this.reader.readResume(this.job, blocks, true);
+        r.a2 = await this.reader.read(this.job, r, await this.getFile(r.id), true);
         await this.save(r); this.secondLeft--;
       }, true);
     }

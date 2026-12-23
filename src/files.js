@@ -65,7 +65,7 @@ export function wordXmlText(xml) {
   return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-async function docxBlocks(buf) {
+async function docxBlocks(buf, plain) {
   let zip;
   try { zip = await JSZip.loadAsync(buf); } catch { throw new UnreadableFile('The Word file is damaged and cannot be opened'); }
   if (!zip.file('word/document.xml')) throw new UnreadableFile('This is not a Word document');
@@ -74,13 +74,13 @@ async function docxBlocks(buf) {
   const parts = [];
   for (const n of order) { const t = wordXmlText(await zip.file(n).async('string')); if (t && !parts.includes(t)) parts.push(t); }
   const text = parts.join('\n\n');
-  const blocks = text ? [{ type: 'text', text }] : [];
+  const blocks = text ? [{ type: 'text', text }] : [], pictures = [];
   if (text.length < 300) { // a scan pasted into Word
     const pics = names.filter((n) => /^word\/media\/.+\.(png|jpe?g)$/i.test(n)).slice(0, 8);
-    for (const n of pics) blocks.push(await imageBlock(new Blob([await zip.file(n).async('uint8array')])));
+    for (const n of pics) { const b = new Blob([await zip.file(n).async('uint8array')]); pictures.push(b); if (!plain) blocks.push(await imageBlock(b)); }
   }
-  if (!blocks.length) throw new UnreadableFile('The Word file is empty');
-  return { blocks, text };
+  if (!blocks.length && !pictures.length) throw new UnreadableFile('The Word file is empty');
+  return { blocks, text, pictures };
 }
 
 async function docBlocks(u8) {
@@ -91,14 +91,15 @@ async function docBlocks(u8) {
   return { blocks: [{ type: 'text', text }], text };
 }
 
-/** Quick check before any AI cost. Returns { kind, blocks, text } */
-export async function prepare(blob, fileName) {
+/** Checks and opens a file. plain = text only, for the free reader. Returns { kind, blocks, text, pictures } */
+export async function prepare(blob, fileName, plain = false) {
   if (!blob || blob.size === 0) throw new UnreadableFile('The file is empty');
   const u8 = new Uint8Array(await blob.arrayBuffer());
   const kind = sniff(u8);
   if (!kind) throw new UnreadableFile(ACCEPTED.includes(extOf(fileName)) ? 'The file is damaged and cannot be opened' : `This file type (${extOf(fileName) || 'unknown'}) is not supported. Use PDF, Word, JPG or PNG`);
+  if (plain && (kind === 'pdf' || kind === 'image')) return { kind, blocks: [], text: '' };
   if (kind === 'image') return { kind, blocks: [await imageBlock(blob)], text: '' };
-  if (kind === 'docx') return { kind, ...(await docxBlocks(u8)) };
+  if (kind === 'docx') return { kind, ...(await docxBlocks(u8, plain)) };
   if (kind === 'doc') return { kind, ...(await docBlocks(u8)) };
   if (u8.length > MAX_BYTES) throw new UnreadableFile('The PDF is larger than 20 MB. Save a smaller copy and add it again');
   return { kind, blocks: [{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: toBase64(u8) } }], text: '' };
