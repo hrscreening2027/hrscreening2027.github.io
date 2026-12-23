@@ -1,0 +1,19 @@
+node_modules/
+test/samples/
+test/output/
+# Never publish candidate data, reports or keys
+*.pdf
+*.doc
+*.docx
+*.xls
+*.xlsx
+*.csv
+*.zip
+*.jpg
+*.jpeg
+*.png
+resumes/
+cv/
+CVs/
+.env*
+*.key

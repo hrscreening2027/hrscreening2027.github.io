@@ -1,0 +1,25 @@
+{
+  "name": "accel-hr-resume-screening",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "samples": "node test/make-samples.mjs",
+    "test": "node --test test/logic.test.mjs",
+    "test:app": "node test/e2e.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "buffer": "^6.0.3",
+    "events": "^3.3.0",
+    "jszip": "^3.10.2",
+    "stream-browserify": "^3.0.0",
+    "word-extractor": "^1.0.4"
+  },
+  "devDependencies": {
+    "cfb": "^1.2.2",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1"
+  }
+}

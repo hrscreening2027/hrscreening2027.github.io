@@ -1,0 +1,433 @@
+import { blankJob, validateJob, aiSignature, assign, GROUPS, GROUP_WORD, WEIGHT_LABELS, DEFAULT_WEIGHTS } from './logic.js';
+import * as store from './store.js';
+import { hashOf, prepare, isSystemFile, extOf, mimeOf, ACCEPTED } from './files.js';
+import { Reader, MODELS, DEFAULT_MODEL, costOf, estimateCost } from './ai.js';
+import { Runner } from './runner.js';
+import { bundle, saveToFolder, saveAsZip, inReportOrder } from './export.js';
+
+// ---------- small helpers ----------
+const $ = (id) => document.getElementById(id);
+/** Builds elements from plain text only, so nothing written in a resume can run as code. */
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'class') e.className = v;
+    else if (['value', 'checked', 'disabled', 'open'].includes(k)) e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...kids.flat(9).filter((x) => x !== null && x !== undefined && x !== false && x !== ''));
+  return e;
+}
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const money = (n) => `$${n < 1 ? n.toFixed(2) : n.toFixed(n < 10 ? 2 : 0)}`;
+let toastTimer;
+function toast(text) { $('toast').textContent = text; $('toast').classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('on'), 5000); }
+function dialog(content, big) {
+  const d = $('dialog');
+  d.className = big ? 'big' : ''; d.replaceChildren(...[content].flat());
+  if (!d.open) d.showModal();
+  return d;
+}
+const closeDialog = () => $('dialog').close();
+function ask(title, text, yes, onYes, danger) {
+  dialog([h('h2', {}, title), h('p', {}, text), h('div', { class: 'row' },
+    h('button', { class: danger ? 'danger' : 'main', onclick: () => { closeDialog(); onYes(); } }, yes), h('button', { onclick: closeDialog }, 'Cancel'))]);
+}
+
+// ---------- state ----------
+const S = { view: 'job', job: blankJob(), screened: null, jobs: [], records: [], model: DEFAULT_MODEL, spent: 0, runner: null, adding: null, group: 'all', search: '', nat: '', sort: null, showErrors: false, stop: '' };
+const running = () => !!S.runner;
+const activeJob = () => (S.screened && aiSignature(S.screened) !== aiSignature(S.job) ? S.screened : S.job);
+const stale = () => !!S.screened && aiSignature(S.screened) !== aiSignature(S.job);
+let result = null;
+const compute = () => (result = assign(S.records, activeJob()));
+let jobTimer;
+function jobChanged() { clearTimeout(jobTimer); jobTimer = setTimeout(() => store.setMeta('job', S.job), 250); drawSteps(); }
+
+// ---------- steps ----------
+const VIEWS = { job: '1. Requirements', files: '2. Resumes', run: '3. Screening', results: '4. Results' };
+const canOpen = (v) => ({ job: true, files: validateJob(S.job).length === 0, run: validateJob(S.job).length === 0 && S.records.length > 0, results: S.records.some((r) => r.a1 || r.status === 'failed') })[v];
+function drawSteps() {
+  $('steps').replaceChildren(...Object.entries(VIEWS).map(([k, t]) => h('button', { 'aria-current': S.view === k ? 'step' : null, disabled: S.view !== k && !canOpen(k), onclick: () => go(k) }, t)));
+}
+function go(v) { S.view = v; draw(); scrollTo(0, 0); }
+function draw() {
+  drawSteps();
+  $('main').replaceChildren(...[welcome(), { job: jobView, files: filesView, run: runView, results: resultsView }[S.view]()].flat().filter(Boolean));
+}
+/** Shown until an API key is saved, so a new person knows exactly what to do. */
+function welcome() {
+  if (store.keyStore.get()) return null;
+  return h('section', { class: 'card first' }, h('h2', {}, 'First time here? Set up once, in about 5 minutes'),
+    h('ol', {}, h('li', {}, 'Get a Claude API key. If a colleague invited you, ask them for a key made for you. Otherwise sign in to the ', h('a', { href: 'https://platform.claude.com', target: '_blank', rel: 'noopener noreferrer' }, 'Claude Console'), ', add credit, open API keys and create one.'),
+      h('li', {}, 'Press the button below, paste the key, tick "Remember on this computer" if only you use it, then press "Check and save".'),
+      h('li', {}, 'Enter your requirements, add the resumes and start.')),
+    h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => settings() }, 'Add my API key'), h('button', { onclick: help }, 'How it works')));
+}
+const help = () => dialog([h('h2', {}, 'How it works'),
+  h('ol', {}, ['Requirements: say who you are hiring. Mark each requirement Must Have, Nice to Have or Ignore.', 'Resumes: drop all files or a whole folder. PDF, Word, JPG and PNG.', 'Screening: check the cost, press Start and keep the tab open. If it stops, open this page again and press Resume.', 'Results: check Needs Review and Failed to Read yourself, then press Save Shortlist and choose a folder.'].map((t) => h('li', {}, t))),
+  h('p', {}, 'Your resumes, results and key stay in your own browser. Nobody else who uses this link can see them. Resumes are sent only to Anthropic for reading.'),
+  h('p', {}, 'The AI can make mistakes. Always read the resume before you decide about a person.'),
+  h('p', { class: 'mute small' }, 'Use Chrome or Edge on a computer, in a normal window and not a private one.'), h('button', { class: 'main', onclick: closeDialog }, 'Close')]);
+
+// ---------- 1. requirements ----------
+function importance(key) {
+  const f = S.job[key];
+  return h('div', { class: 'imp', role: 'radiogroup', 'aria-label': `Importance: ${LABELS[key][0]}` }, [['must', 'Must Have'], ['nice', 'Nice to Have'], ['ignore', 'Ignore']].map(([v, t]) =>
+    h('label', {}, h('input', { type: 'radio', name: `imp-${key}`, value: v, checked: f.imp === v, disabled: running(), onchange: () => { f.imp = v; jobChanged(); } }), t)));
+}
+const LABELS = {
+  relevant: ['Relevant experience', 'In this same kind of job'], total: ['Total experience', 'All jobs together'], gcc: ['GCC experience', 'UAE, Saudi Arabia, Qatar, Kuwait, Bahrain, Oman'],
+  duties: ['Responsibilities', 'Work they should have done'], software: ['Software skills', ''], education: ['Education', ''], certificates: ['Certificates', ''],
+  visa: ['Visa status', 'Any one of these is accepted'], location: ['Current location', ''], other: ['Other requirements', ''],
+};
+function chips(list, label, placeholder, change = jobChanged) {
+  const input = h('input', { 'aria-label': label, placeholder, disabled: running() });
+  const box = h('div', { class: 'chips' });
+  const paint = (focus) => {
+    box.replaceChildren(...list.map((t, i) => h('span', { class: 'chip' }, t, h('button', { type: 'button', 'aria-label': `Remove ${t}`, disabled: running(), onclick: () => { list.splice(i, 1); change(); paint(true); } }, '×'))), input);
+    if (focus) input.focus();
+  };
+  const add = (focus) => {
+    const items = input.value.split(/[,;\n]/).map((x) => x.trim()).filter((x) => x && !list.some((y) => y.toLowerCase() === x.toLowerCase()));
+    input.value = '';
+    if (items.length) { list.push(...items); change(); paint(focus); }
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add(true); }
+    else if (e.key === 'Backspace' && !input.value && list.length) { list.pop(); change(); paint(true); }
+  });
+  input.addEventListener('paste', (e) => { const t = e.clipboardData.getData('text'); if (/\n/.test(t)) { e.preventDefault(); input.value = t; add(true); } });
+  input.addEventListener('blur', () => add(false));
+  paint();
+  return box;
+}
+const field = (key, control) => h('div', { class: 'field' }, h('div', { class: 'lab' }, LABELS[key][0], LABELS[key][1] && h('small', {}, LABELS[key][1])), h('div', {}, control), importance(key));
+function yearsInput(key) {
+  const f = S.job[key];
+  const one = (k, t) => h('label', { class: 'row' }, t, h('input', { type: 'number', min: 0, max: 50, step: 0.5, value: f[k], disabled: running(), 'aria-label': `${LABELS[key][0]}: ${t} years`, oninput: (e) => { f[k] = e.target.value; jobChanged(); } }));
+  return h('div', { class: 'row' }, one('min', 'At least'), one('max', 'At most'), h('span', { class: 'mute' }, 'years (leave empty for no limit)'));
+}
+const textInput = (obj, key, label, placeholder) => h('input', { class: 'wide', 'aria-label': label, placeholder, value: obj[key], disabled: running(), oninput: (e) => { obj[key] = e.target.value; jobChanged(); } });
+
+function jobView() {
+  const j = S.job, errors = validateJob(j);
+  const weights = Object.keys(DEFAULT_WEIGHTS).map((k) => h('label', { class: 'row between' }, WEIGHT_LABELS[k], h('span', {}, h('input', { type: 'number', min: 0, max: 100, value: j.weights[k], disabled: running(), oninput: (e) => { j.weights[k] = e.target.value; jobChanged(); } }), ' %')));
+  return [
+    h('div', { class: 'row between' }, h('div', {}, h('h1', {}, 'Who are you hiring?'), h('p', { class: 'mute' }, 'Set the requirements first. Every resume is compared with what you enter here.')),
+      h('div', { class: 'row' },
+        S.jobs.length ? h('select', { 'aria-label': 'Open a saved position', disabled: running(), onchange: (e) => openJob(e.target.value) }, h('option', { value: '' }, 'Open a saved position…'), S.jobs.map((x) => h('option', { value: x.id }, x.title))) : null,
+        h('button', { onclick: pasteJD, disabled: running() }, 'Fill from job description'))),
+    running() ? h('div', { class: 'note' }, 'Screening is running. Pause it to change the requirements.') : null,
+    h('section', { class: 'card' },
+      h('div', { class: 'field' }, h('div', { class: 'lab' }, 'Job title'), textInput(j, 'title', 'Job title', 'e.g. Accountant'), h('span', { class: 'mute small' }, 'Required')),
+      h('div', { class: 'field' }, h('div', { class: 'lab' }, 'Similar titles'), chips(j.similar, 'Similar titles', 'e.g. Accounts Executive, then Enter'), h('span', { class: 'mute small' }, 'Also accepted as this profile')),
+      h('div', { class: 'field' }, h('div', { class: 'lab' }, 'Shortlist'), h('label', { class: 'row' }, h('input', { type: 'number', min: 1, value: j.shortlist, disabled: running(), 'aria-label': 'Number of candidates to shortlist', oninput: (e) => { j.shortlist = e.target.value; jobChanged(); } }), 'best candidates'), h('span', { class: 'mute small' }, 'You can change the selection later'))),
+    h('section', { class: 'card' }, h('h2', {}, 'Requirements'),
+      h('p', { class: 'mute small' }, 'Must Have: rejected only if the resume clearly fails it. If it is not mentioned, the candidate is still rated and you see a warning. Nice to Have: never a reason to reject.'),
+      field('relevant', yearsInput('relevant')), field('total', yearsInput('total')), field('gcc', yearsInput('gcc')),
+      field('duties', chips(j.duties.items, 'Responsibilities', 'e.g. VAT documentation, then Enter')),
+      field('software', chips(j.software.items, 'Software skills', 'e.g. Tally, then Enter')),
+      field('education', textInput(j.education, 'text', 'Education', "e.g. Bachelor's degree in accounting or commerce")),
+      field('certificates', chips(j.certificates.items, 'Certificates', 'e.g. UAE VAT certificate, then Enter')),
+      field('visa', chips(j.visa.items, 'Visa status', 'e.g. Personal visa, Visit visa, then Enter')),
+      field('location', textInput(j.location, 'text', 'Current location', 'e.g. Based in UAE')),
+      field('other', chips(j.other.items, 'Other requirements', 'e.g. UAE driving licence, then Enter'))),
+    h('details', { class: 'card', open: j.nationality.on }, h('summary', {}, 'Nationality filter and rating weights'),
+      h('h3', {}, 'Nationality filter'),
+      h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: j.nationality.on, disabled: running(), onchange: (e) => { j.nationality.on = e.target.checked; jobChanged(); } }), 'Only select these nationalities automatically'),
+      h('p', { class: 'mute small' }, 'Off by default. It never changes a rating or rejects anyone, and the AI is not told about it. UAE law restricts discrimination by national origin, so check that you have a lawful reason before using it.'),
+      chips(j.nationality.items, 'Nationalities, as country names', 'Country name, e.g. India, then Enter'),
+      h('h3', {}, 'Rating weights'), h('p', { class: 'mute small' }, 'Requirements that are ignored or empty are left out, and the rest are balanced to 100%.'), h('div', { class: 'weights' }, weights)),
+    S.showErrors && errors.length ? h('div', { class: 'note bad', role: 'alert' }, 'Before you continue:', h('ul', {}, errors.map((e) => h('li', {}, e)))) : null,
+    h('div', { class: 'actions row' }, h('button', { class: 'main', onclick: () => { if (validateJob(S.job).length) { S.showErrors = true; draw(); $('main').querySelector('[role=alert]').scrollIntoView({ block: 'center' }); } else { S.showErrors = false; go(stale() ? 'run' : 'files'); } } }, 'Continue'),
+      h('button', { onclick: saveTemplate, disabled: running() }, 'Save this position'),
+      h('button', { disabled: running(), onclick: () => { S.job = blankJob(); jobChanged(); draw(); } }, 'Start a blank form'),
+      S.jobs.some((x) => x.id === j.id) ? h('button', { class: 'danger', disabled: running(), onclick: () => ask('Delete saved position?', `"${j.title}" will be removed from your saved positions.`, 'Delete', async () => { await store.deleteJob(j.id); S.jobs = await store.allJobs(); j.id = ''; draw(); }, true) }, 'Delete saved position') : null),
+  ];
+}
+async function saveTemplate() {
+  if (!S.job.title.trim()) { S.showErrors = true; return draw(); }
+  const same = S.jobs.find((x) => x.title.trim().toLowerCase() === S.job.title.trim().toLowerCase());
+  S.job.id = same?.id || crypto.randomUUID();
+  await store.saveJob(structuredClone(S.job)); S.jobs = await store.allJobs(); jobChanged(); draw(); toast(`Saved. Open "${S.job.title}" from the list next time.`);
+}
+function openJob(id) { const x = S.jobs.find((y) => y.id === id); if (x) { S.job = structuredClone(x); jobChanged(); draw(); } }
+function pasteJD() {
+  const t = h('textarea', { 'aria-label': 'Job description', placeholder: 'Paste the full job description here' });
+  const msg = h('p', { class: 'bad-t', role: 'alert' });
+  const btn = h('button', { class: 'main', onclick: async () => {
+    if (!t.value.trim()) return;
+    if (!store.keyStore.get()) return settings('Add your Claude API key first.');
+    btn.disabled = true; btn.textContent = 'Reading…'; msg.textContent = '';
+    try {
+      const d = await reader().readJobDescription(t.value);
+      const j = blankJob();
+      const must = (k, has) => { if (has) j[k].imp = d.must_have.includes(k) ? 'must' : 'nice'; };
+      Object.assign(j, { title: d.title, similar: d.similar });
+      j.total.min = d.total_min ?? ''; j.total.max = d.total_max ?? ''; j.relevant.min = d.relevant_min ?? ''; j.gcc.min = d.gcc_min ?? '';
+      must('total', d.total_min || d.total_max); must('relevant', d.relevant_min); must('gcc', d.gcc_min);
+      for (const k of ['visa', 'certificates', 'software', 'duties', 'other']) { j[k].items = d[k]; must(k, d[k].length); }
+      j.location.text = d.location; must('location', d.location); j.education.text = d.education; must('education', d.education);
+      S.job = j; jobChanged(); closeDialog(); draw(); toast('Form filled in. Please check every field before you continue.');
+    } catch (e) { msg.textContent = e.message; btn.disabled = false; btn.textContent = 'Fill in the form'; }
+  } }, 'Fill in the form');
+  dialog([h('h2', {}, 'Fill from job description'), h('p', { class: 'mute small' }, 'This replaces what is in the form now.'), t, msg, h('div', { class: 'row' }, btn, h('button', { onclick: closeDialog }, 'Cancel'))]);
+}
+
+// ---------- 2. resumes ----------
+async function addFiles(list) {
+  if (S.adding || running()) return;
+  const skipped = list.filter((x) => isSystemFile(x.file.name));
+  const files = list.filter((x) => !isSystemFile(x.file.name));
+  if (!files.length) { toast('No resumes found there.'); return; }
+  S.adding = { done: 0, total: files.length }; draw();
+  let order = Math.max(0, ...S.records.map((r) => r.order + 1)), again = 0, lost = [];
+  const known = new Set(S.records.map((r) => `${r.path}|${r.hash}`));
+  for (const { file, path } of files) {
+    try {
+      const hash = await hashOf(file);
+      if (known.has(`${path}|${hash}`)) again++;
+      else {
+        known.add(`${path}|${hash}`);
+        const rec = { id: crypto.randomUUID(), fileName: file.name, path, size: file.size, modified: file.lastModified, hash, order: order++, status: 'pending', a1: null, a2: null };
+        // Store a real copy, so the resume stays available if the original is moved.
+        await store.addRecord(rec, new Blob([await file.arrayBuffer()], { type: mimeOf(file.name) }));
+        S.records.push(rec);
+      }
+    } catch (e) { lost.push(`${path} (${e.name === 'QuotaExceededError' ? 'this computer is out of space' : e.message})`); }
+    if (++S.adding.done % 10 === 0) draw();
+  }
+  S.adding = null; S.lost = lost;
+  navigator.storage?.persist?.();
+  draw();
+  toast([`${plural(files.length - again - lost.length, 'resume')} added.`, again && `${again} already in the list.`, skipped.length && `${plural(skipped.length, 'Windows system file')} left out.`].filter(Boolean).join(' '));
+}
+async function fromDrop(items) {
+  const out = [];
+  const walk = async (entry, base) => {
+    if (entry.isFile) out.push({ file: await new Promise((ok, no) => entry.file(ok, no)), path: base + entry.name });
+    else {
+      const rd = entry.createReader();
+      for (;;) { const part = await new Promise((ok, no) => rd.readEntries(ok, no)); if (!part.length) break; for (const e of part) await walk(e, `${base}${entry.name}/`); }
+    }
+  };
+  const entries = [...items].filter((i) => i.kind === 'file').map((i) => i.webkitGetAsEntry());
+  for (const e of entries) if (e) await walk(e, '');
+  return out;
+}
+function filesView() {
+  const pick = (dir) => { const i = h('input', { type: 'file', multiple: true, webkitdirectory: dir }); i.onchange = () => addFiles([...i.files].map((file) => ({ file, path: file.webkitRelativePath || file.name }))); i.click(); };
+  const drop = h('div', { class: 'drop', ondragover: (e) => { e.preventDefault(); drop.classList.add('over'); }, ondragleave: () => drop.classList.remove('over'),
+    ondrop: async (e) => { e.preventDefault(); drop.classList.remove('over'); try { addFiles(await fromDrop(e.dataTransfer.items)); } catch { toast('Some files could not be opened. Please try again.'); } } },
+  h('h2', {}, S.adding ? `Adding ${S.adding.done} of ${S.adding.total}…` : 'Drop resumes or a whole folder here'), h('p', { class: 'mute' }, 'PDF, Word, JPG and PNG, including scans. 200 or more at once is fine.'),
+  h('div', { class: 'row center' }, h('button', { class: 'main', disabled: !!S.adding || running(), onclick: () => pick(false) }, 'Choose files'), h('button', { disabled: !!S.adding || running(), onclick: () => pick(true) }, 'Choose a folder')));
+  const odd = S.records.filter((r) => !ACCEPTED.includes(extOf(r.fileName)));
+  return [h('h1', {}, `Resumes for ${S.job.title}`), h('p', { class: 'mute' }, 'Files stay in this browser. They are sent only to the Claude API for reading.'), running() ? h('div', { class: 'note' }, 'Screening is running. Pause it to add more resumes.') : null, drop, h('br'),
+    S.lost?.length ? h('div', { class: 'note bad', role: 'alert' }, `${plural(S.lost.length, 'file')} could not be added:`, h('ul', {}, S.lost.map((x) => h('li', {}, x)))) : null,
+    odd.length ? h('div', { class: 'note' }, `${plural(odd.length, 'file')} may not be a supported type. The app will check and list any it cannot read.`) : null,
+    S.records.length ? h('section', { class: 'card' }, h('div', { class: 'row between' }, h('h2', {}, `${plural(S.records.length, 'file')} uploaded`), h('button', { class: 'danger', disabled: running() || !!S.adding, onclick: clearBatch }, 'Remove all and start a new batch')),
+      h('ul', { class: 'list' }, S.records.map((r) => h('li', {}, r.path, h('span', { class: 'mute' }, `${Math.max(1, Math.round(r.size / 1024))} KB`))))) : null,
+    h('div', { class: 'actions row' }, h('button', { class: 'main', disabled: !S.records.length || !!S.adding, onclick: () => go('run') }, 'Continue'), h('button', { onclick: () => go('job') }, 'Back'))];
+}
+const clearBatch = () => ask('Remove all resumes?', 'This removes the resumes and results from this browser. Your original files and saved positions are not touched. Save your shortlist first if you need it.', 'Remove all', async () => {
+  await store.clearBatch(); S.records = []; S.screened = null; S.spent = 0; S.stop = ''; await store.setMeta('screened', null); await store.setMeta('spent', 0); go('files');
+}, true);
+
+// ---------- 3. screening ----------
+const reader = () => new Reader(store.keyStore.get(), S.model, (u, m) => { S.spent += costOf(u, m); store.setMeta('spent', S.spent); });
+const summary = (job) => {
+  const IMP = { must: 'Must Have', nice: 'Nice to Have' };
+  const exp = ['relevant', 'total', 'gcc'].filter((k) => job[k].imp !== 'ignore').map((k) => [LABELS[k][0], [job[k].min && `at least ${job[k].min} years`, job[k].max && `at most ${job[k].max} years`].filter(Boolean).join(', ') || 'more is better', job[k].imp]);
+  const rest = ['duties', 'software', 'education', 'certificates', 'visa', 'location', 'other'].filter((k) => job[k].imp !== 'ignore' && (job[k].items?.length || job[k].text?.trim())).map((k) => [LABELS[k][0], job[k].items ? job[k].items.join(k === 'visa' ? ' or ' : ', ') : job[k].text, job[k].imp]);
+  return h('div', { class: 'scroll' }, h('table', {}, h('tbody', { class: 'plain' }, [...exp, ...rest].map(([a, b, c]) => h('tr', {}, h('th', {}, a), h('td', {}, b), h('td', {}, h('span', { class: `tag ${c === 'must' ? 'shortlisted' : ''}` }, IMP[c])))))));
+};
+async function start() {
+  if (running()) return;
+  if (!store.keyStore.get()) return settings('Add your Claude API key to start.');
+  if (!navigator.locks) return launch();
+  navigator.locks.request('accel-hr-run', { ifAvailable: true }, (lock) => (lock ? launch() : toast('Screening is already running in another tab.')));
+}
+async function launch() {
+  S.stop = '';
+  S.screened = structuredClone(S.job); await store.setMeta('screened', S.screened);
+  let last = 0, timer = null;
+  const refresh = () => { timer = null; last = Date.now(); if (S.view === 'run') draw(); else drawSteps(); };
+  S.runner = new Runner({ reader: reader(), job: S.screened, records: S.records, getFile: store.getFile, save: ({ busy, ...r }) => store.saveRecord(r), onChange: () => { timer ??= setTimeout(refresh, Math.max(0, 400 - (Date.now() - last))); } });
+  draw();
+  let end = 'paused';
+  try { end = await S.runner.run(); S.stop = S.runner.stopReason || ''; } catch (e) { S.stop = `Screening stopped: ${e.message}`; }
+  clearTimeout(timer); S.runner = null;
+  if (end === 'finished') { S.group = 'all'; if (S.view === 'run') go('results'); else draw(); toast('Screening finished.'); } else draw();
+}
+async function retryFailed() {
+  for (const r of S.records) {
+    if (r.status === 'failed' && !r.unreadable) { r.status = 'pending'; r.error = ''; await store.saveRecord(r); }
+    if (r.a2error) { r.a2error = ''; await store.saveRecord(r); }
+  }
+  S.view = 'run'; start(); draw();
+}
+function runView() {
+  const total = S.records.length, waiting = S.records.filter((r) => r.status === 'pending').length, done = total - waiting;
+  const again = stale(), todo = again ? S.records.filter((r) => !r.unreadable).length : waiting;
+  const [low, high] = estimateCost(todo, S.model);
+  const jobErrors = validateJob(S.job);
+  if (running()) {
+    const p = S.runner, second = p.phase === 'second';
+    const bad = S.records.filter((r) => r.status === 'failed').length;
+    return [h('h1', {}, second ? 'Second check' : 'Reading resumes'), h('p', { class: 'mute' }, second ? 'Checking rejected, other-profile and nearly shortlisted resumes again, so nobody suitable is missed.' : 'Keep this tab open. If it closes, finished work is kept and you can carry on.'),
+      h('section', { class: 'card' }, h('progress', { max: total, value: second ? total : done, 'aria-label': 'Resumes read' }), h('p', {}, second ? `All ${total} read. ${p.secondLeft} left to check again.` : `${done} of ${total} read`, bad ? `, ${bad} could not be read` : ''),
+        h('p', { class: 'mute small' }, S.records.filter((r) => r.busy).map((r) => r.fileName).join(', ')), h('p', {}, `Cost so far: ${money(S.spent)}`),
+        h('button', { disabled: p.paused, onclick: () => { p.pause(); draw(); } }, p.paused ? 'Pausing after the current resumes…' : 'Pause'))];
+  }
+  const started = !again && done > 0;
+  return [h('h1', {}, waiting === 0 && !again ? 'Screening is finished' : started ? 'Screening is paused' : 'Check before you start'),
+    S.stop ? h('div', { class: 'note bad', role: 'alert' }, S.stop) : null,
+    again ? h('div', { class: 'note' }, 'The requirements changed, so all resumes will be read again. You do not need to upload them again. Changes you made by hand to the last results will be cleared.') : null,
+    h('section', { class: 'card' }, h('div', { class: 'row between' }, h('h2', {}, `${S.job.title}: ${plural(total, 'resume')}, shortlist ${S.job.shortlist}`), h('button', { onclick: () => go('job') }, 'Edit requirements')), summary(S.job), S.job.nationality.on && S.job.nationality.items.length ? h('p', { class: 'mute small' }, `Nationality filter: ${S.job.nationality.items.join(', ')}`) : null),
+    h('section', { class: 'card' }, h('h2', {}, 'Cost'), todo ? h('p', {}, `About ${money(low)} to ${money(high)} for ${plural(todo, 'resume')}, charged to your Claude API account. This is an estimate; long resumes cost more.`) : h('p', {}, 'Nothing left to read.'), S.spent ? h('p', { class: 'mute' }, `Spent on this batch so far: ${money(S.spent)}`) : null, h('p', { class: 'mute small' }, `Using ${MODELS[S.model].label}. Change it in Settings.`)),
+    h('div', { class: 'actions row' }, h('button', { class: 'main', disabled: jobErrors.length > 0, onclick: start }, started ? (waiting ? 'Resume' : 'Check again for anything unfinished') : 'Start screening'), canOpen('results') ? h('button', { onclick: () => go('results') }, 'See results') : null, h('button', { onclick: () => go('files') }, 'Back'))];
+}
+
+// ---------- 4. results ----------
+const COLS = [
+  ['Rank', (r) => r.rank ?? 1e9], ['Rating', (r) => r.score ?? -1], ['Name', (r) => (r.an?.name || r.rec.fileName).toLowerCase()], ['Group', (r) => Object.keys(GROUPS).indexOf(r.group)], ['Reason and warnings', (r) => r.reason],
+  ['Relevant', (r) => r.ev?.exp.relevant.years ?? -1], ['Total', (r) => r.ev?.exp.total.years ?? -1], ['GCC', (r) => r.ev?.exp.gcc.years ?? -1],
+  ['Visa', (r) => r.an?.visa || ''], ['Location', (r) => r.an?.location || ''], ['Nationality', (r) => r.an?.nationality || ''], ['Phone', (r) => r.an?.phone || ''], ['Email', (r) => r.an?.email || '']
+];
+function visibleRows() {
+  const q = S.search.trim().toLowerCase();
+  let rows = result.rows.filter((r) => (S.group === 'all' || r.group === S.group) && (!S.nat || (r.an?.nationality || 'Not mentioned') === S.nat)
+    && (!q || [r.an?.name, r.an?.phone, r.an?.email, r.an?.profession, r.an?.location, r.an?.visa, r.an?.nationality, r.rec.fileName, r.reason].join(' ').toLowerCase().includes(q)));
+  rows = inReportOrder(rows);
+  if (S.sort) { const f = COLS[S.sort.i][1]; rows.sort((a, b) => { const x = f(a), y = f(b); return (x < y ? -1 : x > y ? 1 : 0) * S.sort.dir; }); }
+  return rows;
+}
+async function edit(rec, change) { Object.assign(rec, change); const { busy, ...clean } = rec; await store.saveRecord(clean); }
+function resultsView() {
+  compute();
+  const c = result.counts, job = activeJob();
+  const box = h('div', { class: 'scroll' });
+  const yrs = (r, k) => (!r.ev ? '' : r.ev.exp[k].known ? r.ev.exp[k].years : '?');
+  const said = (r, k) => (!r.an ? '' : r.an[k] || h('span', { class: 'mute' }, 'Not mentioned'));
+  const paint = () => {
+    const rows = visibleRows();
+    box.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Save'), COLS.map(([t], i) => h('th', { 'aria-sort': S.sort?.i === i ? (S.sort.dir > 0 ? 'ascending' : 'descending') : null }, h('button', { onclick: () => { S.sort = { i, dir: S.sort?.i === i ? -S.sort.dir : t === 'Rating' ? -1 : 1 }; paint(); } }, t, S.sort?.i === i ? (S.sort.dir > 0 ? ' ▲' : ' ▼') : ''))))),
+      h('tbody', {}, rows.map((r) => h('tr', { onclick: (e) => { if (!e.target.closest('input,button')) details(r.id); } },
+        h('td', {}, ['shortlisted', 'matched'].includes(r.group) ? h('input', { type: 'checkbox', 'aria-label': `Shortlist ${r.an.name || r.rec.fileName}`, checked: r.group === 'shortlisted', disabled: running(), onchange: async (e) => { await edit(r.rec, { pick: e.target.checked }); keepScroll(draw); } }) : ''),
+        h('td', { class: 'num' }, r.rank ?? ''), h('td', { class: 'num' }, r.score !== null ? h('span', { class: 'score' }, r.score.toFixed(1)) : '', r.score !== null && r.ev.incomplete ? h('div', { class: 'warn small' }, 'incomplete') : ''),
+        h('td', {}, h('button', { class: 'link', onclick: () => details(r.id) }, r.an?.name || r.rec.fileName), r.an?.profession ? h('div', { class: 'mute' }, r.an.profession) : ''),
+        h('td', {}, h('span', { class: `tag ${r.group}` }, GROUP_WORD[r.group])),
+        h('td', { class: 'why' }, r.reason, r.warnings.slice(0, 3).map((w) => h('div', { class: 'warn' }, w)), r.warnings.length > 3 ? h('div', { class: 'warn' }, `and ${r.warnings.length - 3} more`) : ''),
+        h('td', { class: 'num' }, yrs(r, 'relevant')), h('td', { class: 'num' }, yrs(r, 'total')), h('td', { class: 'num' }, yrs(r, 'gcc')),
+        h('td', {}, said(r, 'visa')), h('td', {}, said(r, 'location')), h('td', {}, said(r, 'nationality')), h('td', { class: 'num' }, r.an?.phone || ''), h('td', {}, r.an?.email || ''))))),
+    rows.length ? '' : h('p', { class: 'pad mute' }, 'No candidates here.'));
+  };
+  paint();
+  const tile = (k, t, n) => h('button', { 'aria-pressed': String(S.group === k), onclick: () => { S.group = k; draw(); } }, h('b', {}, n), t);
+  const nats = [...new Set(result.rows.filter((r) => r.an).map((r) => r.an.nationality || 'Not mentioned'))].sort();
+  const retry = S.records.filter((r) => (r.status === 'failed' && !r.unreadable) || r.a2error).length;
+  const sum = Object.entries(GROUPS).filter(([k]) => c[k]).map(([k]) => c[k]).join(' + ');
+  return [h('div', { class: 'row between' }, h('div', {}, h('h1', {}, `${job.title}: ${plural(c.shortlisted, 'candidate')} shortlisted`), h('p', { class: 'mute' }, `Asked for ${job.shortlist}. Tick or untick candidates to change the shortlist. Open a row to see the resume.`)), h('button', { class: 'main', disabled: running() || !c.shortlisted, onclick: () => saveShortlist() }, 'Save Shortlist')),
+    stale() ? h('div', { class: 'note' }, 'These results are for the earlier requirements. ', h('button', { onclick: () => go('run') }, 'Screen again')) : null,
+    result.balanced ? h('div', { class: 'note good' }, `All ${result.uploaded} resumes are accounted for: ${sum} = ${result.uploaded}.`) : h('div', { class: 'note bad', role: 'alert' }, c.pending ? `${plural(c.pending, 'resume')} not screened yet. ` : 'The groups do not add up to the number uploaded. ', running() ? 'Screening is still running.' : h('button', { onclick: () => go('run') }, 'Finish screening')),
+    c.review || c.failed ? h('div', { class: 'note' }, [c.review && `${plural(c.review, 'resume')} in Needs Review`, c.failed && `${plural(c.failed, 'file')} could not be read`].filter(Boolean).join(' and '), '. Please check them yourself so nobody is missed. ', retry && !running() ? h('button', { onclick: retryFailed }, `Try ${retry} again`) : '') : null,
+    result.tiedAtLimit ? h('div', { class: 'note' }, `${plural(result.tiedAtLimit, 'extra candidate')} selected because of an exact tie at the limit. Untick any you do not want.`) : null,
+    h('div', { class: 'groups' }, tile('all', 'All', result.uploaded), Object.entries(GROUPS).map(([k, t]) => tile(k, t, c[k]))),
+    h('div', { class: 'row filters' }, h('input', { type: 'search', 'aria-label': 'Search candidates', placeholder: 'Search name, phone, profession…', value: S.search, oninput: (e) => { S.search = e.target.value; paint(); } }),
+      nats.length > 1 ? h('select', { 'aria-label': 'Show nationality', onchange: (e) => { S.nat = e.target.value; paint(); } }, h('option', { value: '' }, 'All nationalities'), nats.map((n) => { const o = h('option', { value: n }, n); o.selected = S.nat === n; return o; })) : null,
+      S.records.some((r) => r.pick !== undefined) ? h('button', { disabled: running(), onclick: async () => { for (const r of S.records) if (r.pick !== undefined) await edit(r, { pick: undefined }); draw(); } }, `Select the top ${job.shortlist} again`) : null),
+    box];
+}
+const keepScroll = (f) => { const x = $('main').querySelector('.scroll')?.scrollLeft, y = scrollY; f(); scrollTo(0, y); const s = $('main').querySelector('.scroll'); if (s) s.scrollLeft = x; };
+
+let openUrl = '';
+async function details(id) {
+  const r = result.rows.find((x) => x.id === id), { rec, an, ev } = r;
+  const WORD = { met: 'Yes', partial: 'Partly', not_met: 'No', not_mentioned: 'Not mentioned' };
+  const change = async (c) => { await edit(rec, c); keepScroll(draw); details(id); };
+  const list = (t, a, cls) => (a?.length ? [h('h3', {}, t), h('ul', { class: cls }, a.map((x) => h('li', {}, x)))] : []);
+  const move = h('select', { 'aria-label': 'Move to another group', disabled: running(), onchange: (e) => e.target.value && change({ manual: e.target.value, pick: undefined }) }, h('option', { value: '' }, 'Move to…'), ['matched', 'review', 'rejected', 'other'].filter((g) => g !== rec.manual && (g !== 'matched' || (ev && r.score === null))).map((g) => h('option', { value: g }, g === 'matched' ? 'Matched (will be rated)' : GROUPS[g])));
+  const left = h('div', {}, h('div', { class: 'row between' }, h('h1', {}, an?.name || rec.fileName), h('button', { onclick: closeDialog, autofocus: true }, 'Close')),
+    h('div', { class: 'row' }, h('span', { class: `tag ${r.group}` }, GROUP_WORD[r.group]), r.score !== null ? h('span', { class: 'score' }, `${r.score.toFixed(1)} / 10`) : null, r.rank ? h('span', { class: 'mute' }, `Rank ${r.rank}`) : null, r.checked ? h('span', { class: 'mute' }, 'Checked twice') : null),
+    h('p', {}, h('br'), r.reason), h('div', { class: 'row' }, move, rec.manual ? h('button', { disabled: running(), onclick: () => change({ manual: '', pick: undefined }) }, 'Undo my move') : null,
+      r.group === 'duplicate' ? [h('button', { disabled: running(), onclick: () => change({ keep: Date.now() }) }, 'Keep this one instead'), h('button', { disabled: running(), onclick: () => change({ notDup: true }) }, 'Not a duplicate')] : null),
+    list('Please confirm', r.warnings, 'warn'),
+    an ? [h('h3', {}, 'Details'), h('dl', { class: 'facts' }, [['Phone', an.phone], ['Email', an.email], ['Profession', an.profession], ['Location', an.location], ['Visa', an.visa], ['Nationality', an.nationality], ['Relevant experience', ev.exp.relevant.known ? `${ev.exp.relevant.years} years` : ''], ['Total experience', ev.exp.total.known ? `${ev.exp.total.years} years` : ''], ['GCC experience', ev.exp.gcc.known ? `${ev.exp.gcc.years} years` : '']].map(([a, b]) => [h('dt', {}, a), h('dd', {}, b || h('span', { class: 'mute' }, 'Not mentioned'))]))] : null,
+    ev?.reqs.length ? [h('h3', {}, 'Your requirements'), ev.reqs.map((q) => h('div', { class: 'req' }, h('span', { class: `status-${q.status}` }, WORD[q.status]), ` ${q.text}`, q.note ? h('span', { class: 'mute' }, ` (${q.note})`) : '', q.evidence ? h('q', {}, q.evidence) : ''))] : null,
+    r.score !== null ? [h('h3', {}, 'How the rating was made'), ev.parts.map((p) => h('div', { class: 'bar' }, p.label, h('meter', { min: 0, max: 1, value: p.ratio }), `${Math.round(p.ratio * 100)}% × ${Math.round(p.weight)}`))] : null,
+    ev ? [list('Strengths', ev.strengths), list('Gaps', ev.gaps)] : null,
+    an?.jobs.length ? [h('h3', {}, 'Work history'), an.jobs.map((j) => h('div', { class: 'req' }, h('b', {}, j.title), `, ${[j.company, j.country].filter(Boolean).join(', ')}`, h('div', { class: 'mute' }, `${j.start || 'no date'} to ${j.end || 'no date'} · ${{ full: 'Related', partial: 'Partly related', none: 'Not related' }[j.relevance]}`), j.evidence ? h('q', {}, j.evidence) : ''))] : null,
+    h('p', { class: 'mute small' }, h('br'), `File: ${rec.path}`));
+  const orig = h('div', { class: 'orig' });
+  dialog(h('div', { class: 'split' }, left, orig), true);
+  const blob = await store.getFile(id);
+  URL.revokeObjectURL(openUrl);
+  if (!blob) { orig.append(h('pre', {}, 'The original file is missing.')); return; }
+  try {
+    const p = await prepare(blob, rec.fileName);
+    openUrl = URL.createObjectURL(p.kind === 'pdf' ? new Blob([blob], { type: 'application/pdf' }) : blob);
+    orig.replaceChildren(p.kind === 'pdf' ? h('iframe', { src: openUrl, title: 'Original resume' }) : p.kind === 'image' ? h('img', { src: openUrl, alt: 'Original resume' }) : h('pre', {}, p.text || 'This Word file contains only pictures. Save the shortlist or open the original file to see them.'));
+  } catch (e) { orig.replaceChildren(h('pre', {}, e.message)); }
+}
+
+// ---------- save ----------
+function saveShortlist() {
+  compute();
+  const c = result.counts;
+  const doSave = async () => {
+    try {
+      if (window.showDirectoryPicker) {
+        let dir;
+        try { dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'accel-hr' }); } catch (e) { if (e.name === 'AbortError') return; if (e.name !== 'SecurityError' && e.name !== 'NotAllowedError') throw e; }
+        if (dir) { closeDialog(); toast('Saving…'); const b = await bundle(activeJob(), result, store.getFile); const name = await saveToFolder(dir, b); return saved(b.count, `the folder "${name}" inside "${dir.name}"`); }
+      }
+      closeDialog(); toast('Preparing the ZIP file…');
+      const b = await bundle(activeJob(), result, store.getFile);
+      saved(b.count, `"${await saveAsZip(b)}" in your Downloads`);
+    } catch (e) { dialog([h('h2', {}, 'The shortlist was not saved completely'), h('p', {}, `${e.message}. Please try again, or choose another folder.`), h('button', { onclick: closeDialog }, 'Close')]); }
+  };
+  const open = [c.review && `${plural(c.review, 'resume')} in Needs Review`, c.failed && `${plural(c.failed, 'file')} that could not be read`, c.pending && `${plural(c.pending, 'resume')} not screened yet`].filter(Boolean);
+  if (!open.length) return doSave();
+  dialog([h('h2', {}, 'Some resumes still need you'), h('p', {}, `There are ${open.join(' and ')}. A suitable person could be among them. They are listed in the Excel report, but their resumes are not saved with the shortlist.`),
+    h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => { closeDialog(); S.group = c.review ? 'review' : c.failed ? 'failed' : 'all'; draw(); } }, 'Check them first'), h('button', { onclick: doSave }, 'Save anyway'))]);
+}
+const saved = (n, where) => dialog([h('h2', {}, 'Shortlist saved'), h('p', {}, `${plural(n, 'resume')} and the Excel report for all candidates are in ${where}.`), h('button', { class: 'main', onclick: closeDialog }, 'Done')]);
+
+// ---------- settings ----------
+function settings(message) {
+  const key = h('input', { type: 'password', class: 'wide', id: 'api-key', autocomplete: 'off', spellcheck: 'false', value: store.keyStore.get(), placeholder: 'sk-ant-…' });
+  const keep = h('input', { type: 'checkbox', checked: store.keyStore.remembered() });
+  const model = h('select', { id: 'model' }, Object.entries(MODELS).map(([k, m]) => { const o = h('option', { value: k }, m.label); o.selected = k === S.model; return o; }));
+  const msg = h('p', { role: 'alert', class: 'bad-t' }, message && typeof message === 'string' ? message : '');
+  const btn = h('button', { class: 'main', onclick: async () => {
+    const k = key.value.trim();
+    S.model = model.value; await store.setMeta('model', S.model);
+    if (!k) { store.keyStore.clear(); closeDialog(); draw(); return; }
+    btn.disabled = true; msg.textContent = 'Checking the key…';
+    try { await new Reader(k, S.model).testKey(); store.keyStore.set(k, keep.checked); closeDialog(); draw(); toast(keep.checked ? 'API key works and is saved on this computer.' : 'API key works. It is forgotten when you close this tab.'); } catch (e) { msg.textContent = e.message; btn.disabled = false; }
+  } }, 'Check and save');
+  dialog([h('h2', {}, 'Settings'), msg, h('label', { for: 'api-key' }, 'Claude API key'), key, h('label', { class: 'row pad' }, keep, 'Remember on this computer (do not use on a shared computer)'),
+    h('p', { class: 'mute small' }, 'The key is kept in this browser and sent only to Anthropic. Create one in the Claude Console (platform.claude.com) and set a monthly spending limit there.'),
+    h('label', { for: 'model' }, 'AI model'), h('div', {}, model), h('p', { class: 'mute small' }, 'Resumes are sent to Anthropic for reading. Anthropic can keep API data for up to 30 days.'), h('div', { class: 'row' }, btn, h('button', { onclick: closeDialog }, 'Cancel')),
+    h('h3', {}, 'Data on this computer'), h('button', { class: 'danger', disabled: running(), onclick: () => ask('Clear all data?', 'This removes all resumes, results, saved positions and the API key from this browser. It cannot be undone. Your original files are not touched.', 'Clear all data', async () => { await store.clearEverything(); location.reload(); }, true) }, 'Clear all data')]);
+}
+
+// ---------- start ----------
+$('settings').onclick = () => settings();
+$('help').onclick = help;
+addEventListener('beforeunload', (e) => { if (running() || S.adding) e.preventDefault(); });
+for (const t of ['dragover', 'drop']) addEventListener(t, (e) => e.preventDefault()); // a file dropped outside the box must not replace the app
+$('dialog').addEventListener('close', () => { if (!$('dialog').open) $('dialog').replaceChildren(); }); // a new message may already be showing
+(async () => {
+  try {
+    [S.jobs, S.records] = [await store.allJobs(), (await store.allRecords()).sort((a, b) => a.order - b.order)];
+    S.job = { ...blankJob(), ...(await store.getMeta('job')) }; S.screened = await store.getMeta('screened') || null;
+    S.model = MODELS[await store.getMeta('model')] ? await store.getMeta('model') : DEFAULT_MODEL; S.spent = await store.getMeta('spent') || 0;
+    if (S.records.length) S.view = S.records.some((r) => r.status === 'pending') ? 'run' : 'results';
+    if (!canOpen(S.view)) S.view = 'job';
+  } catch (e) { toast('This browser is blocking storage (private window?). Work will not be kept.'); }
+  draw();
+})();
