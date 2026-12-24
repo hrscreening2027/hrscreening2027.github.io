@@ -1,10 +1,13 @@
-import { blankJob, validateJob, aiSignature, assign, GROUPS, GROUP_WORD, WEIGHT_LABELS, DEFAULT_WEIGHTS } from './logic.js';
+import { blankJob, upgradeJob, EXP_KEYS, LIST_KEYS, validateJob, aiSignature, assign, GROUPS, GROUP_WORD, WEIGHT_LABELS, DEFAULT_WEIGHTS } from './logic.js';
 import * as store from './store.js';
 import { hashOf, prepare, isSystemFile, extOf, mimeOf, ACCEPTED } from './files.js';
 import { Reader, MODELS, DEFAULT_MODEL, costOf, estimateCost } from './ai.js';
 import { LocalReader } from './local.js';
 import { Runner } from './runner.js';
 import { bundle, saveToFolder, saveAsZip, inReportOrder } from './export.js';
+import { clientPack, CLIENT, PRIVATE } from './pack.js';
+import { suggestionsFor } from './rules.js';
+import { INDUSTRIES } from './professions.js';
 
 // ---------- small helpers ----------
 const $ = (id) => document.getElementById(id);
@@ -45,7 +48,7 @@ const stale = () => !!S.screened && aiSignature(S.screened) !== aiSignature(S.jo
 let result = null;
 const compute = () => (result = assign(S.records, activeJob()));
 let jobTimer;
-function jobChanged() { S.job.engine = S.engine; clearTimeout(jobTimer); jobTimer = setTimeout(() => store.setMeta('job', S.job), 250); drawSteps(); }
+function jobChanged() { S.job.engine = S.engine; if (S.view === 'job') drawSuggestions(); clearTimeout(jobTimer); jobTimer = setTimeout(() => store.setMeta('job', S.job), 250); drawSteps(); }
 
 // ---------- steps ----------
 const VIEWS = { job: '1. Requirements', files: '2. Resumes', run: '3. Screening', results: '4. Results' };
@@ -57,6 +60,7 @@ function go(v) { S.view = v; draw(); scrollTo(0, 0); }
 function draw() {
   drawSteps();
   $('main').replaceChildren(...[welcome(), { job: jobView, files: filesView, run: runView, results: resultsView }[S.view]()].flat().filter(Boolean));
+  if (S.view === 'job') drawSuggestions();
 }
 /** Shown until an API key is saved, so a new person knows exactly what to do. */
 function welcome() {
@@ -69,7 +73,7 @@ function welcome() {
 }
 async function useEngine(k) { S.engine = k; await store.setMeta('engine', k); jobChanged(); draw(); }
 const help = () => dialog([h('h2', {}, 'How it works'),
-  h('ol', {}, ['Requirements: say who you are hiring. Mark each requirement Must Have, Nice to Have or Ignore.', 'Resumes: drop all files or a whole folder. PDF, Word, JPG and PNG.', 'Screening: press Start and keep the tab open.', 'Results: check Needs Review and Failed to Read yourself, then press Save Shortlist and choose a folder. Do this before you close the tab.'].map((t) => h('li', {}, t))),
+  h('ol', {}, ['Requirements: say who you are hiring. Mark each requirement Must Have, Nice to Have or Ignore.', 'Resumes: drop all files or a whole folder. PDF, Word, JPG and PNG.', 'Screening: press Start and keep the tab open.', 'Results: check Needs Review and Failed to Read yourself, then press Save Shortlist. Press Client Pack for profiles without contact details. Do this before you close the tab.'].map((t) => h('li', {}, t))),
   h('p', {}, 'It is free. Resumes are read on your own computer and are not uploaded. They disappear when you close or refresh the tab, and nobody else who uses this link can see them.'),
   h('p', {}, 'The tool can make mistakes. Always read the resume before you decide about a person.'),
   h('p', { class: 'mute small' }, 'Use Chrome or Edge on a computer, in a normal window and not a private one.'), h('button', { class: 'main', onclick: closeDialog }, 'Close')]);
@@ -81,9 +85,27 @@ function importance(key) {
     h('label', {}, h('input', { type: 'radio', name: `imp-${key}`, value: v, checked: f.imp === v, disabled: running(), onchange: () => { f.imp = v; jobChanged(); } }), t)));
 }
 const LABELS = {
-  relevant: ['Relevant experience', 'In this same kind of job'], total: ['Total experience', 'All jobs together'], gcc: ['GCC experience', 'UAE, Saudi Arabia, Qatar, Kuwait, Bahrain, Oman'],
-  duties: ['Responsibilities', 'Work they should have done'], software: ['Software skills', ''], education: ['Education', ''], certificates: ['Certificates', ''],
-  visa: ['Visa status', 'Any one of these is accepted'], location: ['Current location', ''], other: ['Other requirements', ''],
+  relevant: ['Relevant experience', 'In this same kind of job'], current: ['Years in current company', 'For clients who want long-term staff'], total: ['Total experience', 'All jobs together'], gcc: ['GCC experience', 'All six Gulf countries'],
+  work: ['Work background', 'Fields and companies they must have worked in'], duties: ['Responsibilities', 'Daily tasks they should have done'], skills: ['Skills', 'What they are good at'], software: ['Software skills', 'Programs they can use'], education: ['Education', 'Lowest level you accept'], certificates: ['Certificates', 'Licences and courses'],
+  visa: ['Visa status', 'Any one of these is accepted'], location: ['Current location', 'Where they live now'], other: ['Other requirements', 'Anything else'],
+};
+const HINTS = {
+  title: 'Write the position as the client says it. Examples: Accountant, HSE Manager, Senior Sales Executive.',
+  similar: 'Write other names for the same job, so good people with another title are not missed. Press Enter after each one.',
+  shortlist: 'How many people you want to send. Example: 5.',
+  relevant: 'Years in the same kind of job. Example: at least 3.',
+  current: 'How long they have stayed with their present employer. Example: the client asks for a loyal person, so write at least 4. Promotions in the same company are counted together.',
+  total: 'Years in all jobs together. Example: at least 5, at most 12.',
+  gcc: 'Years in UAE, Saudi Arabia, Qatar, Kuwait, Bahrain or Oman. Example: at least 2.',
+  work: 'The app looks for this inside the jobs, not only in the skills list. Examples: VAT related, logistics companies, management, improved business, daily lead generation.',
+  duties: 'Examples: VAT return filing, bank reconciliation, client visits, site inspections.',
+  skills: 'Examples: communication, leadership, negotiation, team management, problem solving.',
+  software: 'Examples: Tally, Excel, SAP, AutoCAD, CRM.',
+  education: "Write one line. Examples: Bachelor's degree in accounting, Diploma in engineering, High school.",
+  certificates: 'Examples: ACCA, NEBOSH, PMP, UAE VAT certificate, DHA licence.',
+  visa: 'Examples: Personal visa, Visit visa, Cancelled visa, Employment visa. Add all the types the client accepts.',
+  location: 'Examples: Based in UAE, Dubai, Abu Dhabi.',
+  other: 'Examples: UAE driving licence, Arabic, English, own car.',
 };
 function chips(list, label, placeholder, change = jobChanged) {
   const input = h('input', { 'aria-label': label, placeholder, disabled: running() });
@@ -92,6 +114,7 @@ function chips(list, label, placeholder, change = jobChanged) {
     box.replaceChildren(...list.map((t, i) => h('span', { class: 'chip' }, t, h('button', { type: 'button', 'aria-label': `Remove ${t}`, disabled: running(), onclick: () => { list.splice(i, 1); change(); paint(true); } }, '×'))), input);
     if (focus) input.focus();
   };
+  box.addItem = (t) => { if (!list.some((y) => y.toLowerCase() === t.toLowerCase())) { list.push(t); change(); paint(); } };
   const add = (focus) => {
     const items = input.value.split(/[,;\n]/).map((x) => x.trim()).filter((x) => x && !list.some((y) => y.toLowerCase() === x.toLowerCase()));
     input.value = '';
@@ -106,13 +129,30 @@ function chips(list, label, placeholder, change = jobChanged) {
   paint();
   return box;
 }
-const field = (key, control) => h('div', { class: 'field' }, h('div', { class: 'lab' }, LABELS[key][0], LABELS[key][1] && h('small', {}, LABELS[key][1])), h('div', {}, control), importance(key));
+const hint = (key) => h('p', { class: 'hint', id: `hint-${key}` }, HINTS[key]);
+const field = (key, control) => h('div', { class: `field${key === 'current' ? ' key' : ''}` }, h('div', { class: 'lab' }, LABELS[key][0], key === 'current' ? h('span', { class: 'tag review' }, 'Often asked by clients') : null, h('small', {}, LABELS[key][1])), h('div', {}, control, hint(key), SUGGEST[key] ? h('div', { class: 'sugg', 'data-for': key }) : null), importance(key));
+/** Filling in a box that is set to Ignore would do nothing, so it becomes a Must Have. */
+function wake(key) {
+  const f = S.job[key];
+  if (f.imp !== 'ignore' || !(f.min || f.max || f.text?.trim() || f.items?.length)) return;
+  f.imp = 'must'; const r = document.querySelector(`input[name="imp-${key}"][value=must]`); if (r) r.checked = true;
+}
+// Suggestions for the job title, for example VAT return filing for an accountant.
+const SUGGEST = { similar: (p) => p?.similar, work: (p) => [...(p?.areas || []), ...INDUSTRIES], duties: (p) => p?.tasks, skills: (p) => p?.skills || ['Communication', 'Leadership', 'Team management', 'Problem solving', 'Negotiation'], software: (p) => p?.software, certificates: (p) => p?.certs, visa: () => ['Personal visa', 'Visit visa', 'Cancelled visa', 'Employment visa'], other: () => ['UAE driving licence', 'English', 'Arabic'] };
+function drawSuggestions() {
+  const p = suggestionsFor(S.job.title);
+  for (const box of document.querySelectorAll('.sugg')) {
+    const key = box.dataset.for, list = key === 'similar' ? S.job.similar : S.job[key].items, have = new Set([S.job.title, ...list].map((x) => x.trim().toLowerCase()));
+    const items = [...new Set(SUGGEST[key](p) || [])].filter((x) => !have.has(x.toLowerCase())).slice(0, 7);
+    box.replaceChildren(...(items.length && !running() ? [h('span', { class: 'mute' }, 'Add:'), ...items.map((x) => h('button', { type: 'button', 'aria-label': `Add ${x}`, onclick: () => box.parentElement.querySelector('.chips').addItem(x) }, `+ ${x}`))] : []));
+  }
+}
 function yearsInput(key) {
   const f = S.job[key];
-  const one = (k, t) => h('label', { class: 'row' }, t, h('input', { type: 'number', min: 0, max: 50, step: 0.5, value: f[k], disabled: running(), 'aria-label': `${LABELS[key][0]}: ${t} years`, oninput: (e) => { f[k] = e.target.value; jobChanged(); } }));
+  const one = (k, t) => h('label', { class: 'row' }, t, h('input', { type: 'number', min: 0, max: 50, step: 0.5, value: f[k], disabled: running(), 'aria-label': `${LABELS[key][0]}: ${t} years`, oninput: (e) => { f[k] = e.target.value; wake(key); jobChanged(); } }));
   return h('div', { class: 'row' }, one('min', 'At least'), one('max', 'At most'), h('span', { class: 'mute' }, 'years (leave empty for no limit)'));
 }
-const textInput = (obj, key, label, placeholder) => h('input', { class: 'wide', 'aria-label': label, placeholder, value: obj[key], disabled: running(), oninput: (e) => { obj[key] = e.target.value; jobChanged(); } });
+const textInput = (obj, key, label, placeholder) => h('input', { class: 'wide', 'aria-label': label, placeholder, value: obj[key], disabled: running(), oninput: (e) => { obj[key] = e.target.value; if (key === 'text') wake(Object.keys(HINTS).find((k) => S.job[k] === obj)); jobChanged(); if (key === 'title') drawSuggestions(); } });
 
 function jobView() {
   const j = S.job, errors = validateJob(j);
@@ -124,24 +164,27 @@ function jobView() {
         S.engine === 'ai' ? h('button', { onclick: pasteJD, disabled: running() }, 'Fill from job description') : null)),
     running() ? h('div', { class: 'note' }, 'Screening is running. Pause it to change the requirements.') : null,
     h('section', { class: 'card' },
-      h('div', { class: 'field' }, h('div', { class: 'lab' }, 'Job title'), textInput(j, 'title', 'Job title', 'e.g. Accountant'), h('span', { class: 'mute small' }, 'Required')),
-      h('div', { class: 'field' }, h('div', { class: 'lab' }, 'Similar titles'), chips(j.similar, 'Similar titles', 'e.g. Accounts Executive, then Enter'), h('span', { class: 'mute small' }, 'Also accepted as this profile')),
-      h('div', { class: 'field' }, h('div', { class: 'lab' }, 'Shortlist'), h('label', { class: 'row' }, h('input', { type: 'number', min: 1, value: j.shortlist, disabled: running(), 'aria-label': 'Number of candidates to shortlist', oninput: (e) => { j.shortlist = e.target.value; jobChanged(); } }), 'best candidates'), h('span', { class: 'mute small' }, 'You can change the selection later'))),
+      h('div', { class: 'field' }, h('div', { class: 'lab' }, 'Job title'), h('div', {}, textInput(j, 'title', 'Job title', 'e.g. Accountant'), hint('title')), h('span', { class: 'mute small' }, 'Required')),
+      h('div', { class: 'field' }, h('div', { class: 'lab' }, 'Similar titles'), h('div', {}, chips(j.similar, 'Similar titles', 'e.g. Accounts Executive, then Enter'), hint('similar'), h('div', { class: 'sugg', 'data-for': 'similar' })), h('span', { class: 'mute small' }, 'Also accepted as this profile')),
+      h('div', { class: 'field' }, h('div', { class: 'lab' }, 'Shortlist'), h('div', {}, h('label', { class: 'row' }, h('input', { type: 'number', min: 1, value: j.shortlist, disabled: running(), 'aria-label': 'Number of candidates to shortlist', oninput: (e) => { j.shortlist = e.target.value; jobChanged(); } }), 'best candidates'), hint('shortlist')), h('span', { class: 'mute small' }, 'You can change the selection later'))),
     h('section', { class: 'card' }, h('h2', {}, 'Requirements'),
       h('p', { class: 'mute small' }, 'Must Have: rejected only if the resume clearly fails it. If it is not mentioned, the candidate is still rated and you see a warning. Nice to Have: never a reason to reject.'),
-      field('relevant', yearsInput('relevant')), field('total', yearsInput('total')), field('gcc', yearsInput('gcc')),
-      field('duties', chips(j.duties.items, 'Responsibilities', 'e.g. VAT documentation, then Enter')),
-      field('software', chips(j.software.items, 'Software skills', 'e.g. Tally, then Enter')),
+      field('relevant', yearsInput('relevant')), field('current', yearsInput('current')), field('total', yearsInput('total')), field('gcc', yearsInput('gcc')),
+      field('work', chips(j.work.items, 'Work background', 'e.g. Logistics company, then Enter', () => { wake('work'); jobChanged(); })),
+      field('duties', chips(j.duties.items, 'Responsibilities', 'e.g. VAT documentation, then Enter', () => { wake('duties'); jobChanged(); })),
+      field('skills', chips(j.skills.items, 'Skills', 'e.g. Negotiation, then Enter', () => { wake('skills'); jobChanged(); })),
+      field('software', chips(j.software.items, 'Software skills', 'e.g. Tally, then Enter', () => { wake('software'); jobChanged(); })),
       field('education', textInput(j.education, 'text', 'Education', "e.g. Bachelor's degree in accounting or commerce")),
-      field('certificates', chips(j.certificates.items, 'Certificates', 'e.g. UAE VAT certificate, then Enter')),
-      field('visa', chips(j.visa.items, 'Visa status', 'e.g. Personal visa, Visit visa, then Enter')),
+      field('certificates', chips(j.certificates.items, 'Certificates', 'e.g. UAE VAT certificate, then Enter', () => { wake('certificates'); jobChanged(); })),
+      field('visa', chips(j.visa.items, 'Visa status', 'e.g. Personal visa, Visit visa, then Enter', () => { wake('visa'); jobChanged(); })),
       field('location', textInput(j.location, 'text', 'Current location', 'e.g. Based in UAE')),
-      field('other', chips(j.other.items, 'Other requirements', 'e.g. UAE driving licence, then Enter'))),
+      field('other', chips(j.other.items, 'Other requirements', 'e.g. UAE driving licence, then Enter', () => { wake('other'); jobChanged(); }))),
     h('details', { class: 'card', open: j.nationality.on }, h('summary', {}, 'Nationality filter and rating weights'),
       h('h3', {}, 'Nationality filter'),
       h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: j.nationality.on, disabled: running(), onchange: (e) => { j.nationality.on = e.target.checked; jobChanged(); } }), 'Only select these nationalities automatically'),
       h('p', { class: 'mute small' }, 'Off by default. It never changes a rating or rejects anyone, and it is not used when reading resumes. UAE law restricts discrimination by national origin, so check that you have a lawful reason before using it.'),
       chips(j.nationality.items, 'Nationalities, as country names', 'Country name, e.g. India, then Enter'),
+      h('p', { class: 'hint' }, 'Write the country, not the people. Examples: India, Pakistan, Philippines. It works only when the box above is ticked.'),
       h('h3', {}, 'Rating weights'), h('p', { class: 'mute small' }, 'Requirements that are ignored or empty are left out, and the rest are balanced to 100%.'), h('div', { class: 'weights' }, weights)),
     S.showErrors && errors.length ? h('div', { class: 'note bad', role: 'alert' }, 'Before you continue:', h('ul', {}, errors.map((e) => h('li', {}, e)))) : null,
     h('div', { class: 'actions row' }, h('button', { class: 'main', onclick: () => { if (validateJob(S.job).length) { S.showErrors = true; draw(); $('main').querySelector('[role=alert]').scrollIntoView({ block: 'center' }); } else { S.showErrors = false; go(stale() ? 'run' : 'files'); } } }, 'Continue'),
@@ -156,7 +199,7 @@ async function saveTemplate() {
   S.job.id = same?.id || crypto.randomUUID();
   await store.saveJob(structuredClone(S.job)); S.jobs = await store.allJobs(); jobChanged(); draw(); toast(`Saved. Open "${S.job.title}" from the list next time.`);
 }
-function openJob(id) { const x = S.jobs.find((y) => y.id === id); if (x) { S.job = structuredClone(x); jobChanged(); draw(); } }
+function openJob(id) { const x = S.jobs.find((y) => y.id === id); if (x) { S.job = upgradeJob(structuredClone(x)); jobChanged(); draw(); } }
 function pasteJD() {
   const t = h('textarea', { 'aria-label': 'Job description', placeholder: 'Paste the full job description here' });
   const msg = h('p', { class: 'bad-t', role: 'alert' });
@@ -169,9 +212,9 @@ function pasteJD() {
       const j = blankJob();
       const must = (k, has) => { if (has) j[k].imp = d.must_have.includes(k) ? 'must' : 'nice'; };
       Object.assign(j, { title: d.title, similar: d.similar });
-      j.total.min = d.total_min ?? ''; j.total.max = d.total_max ?? ''; j.relevant.min = d.relevant_min ?? ''; j.gcc.min = d.gcc_min ?? '';
-      must('total', d.total_min || d.total_max); must('relevant', d.relevant_min); must('gcc', d.gcc_min);
-      for (const k of ['visa', 'certificates', 'software', 'duties', 'other']) { j[k].items = d[k]; must(k, d[k].length); }
+      j.total.min = d.total_min ?? ''; j.total.max = d.total_max ?? ''; j.relevant.min = d.relevant_min ?? ''; j.gcc.min = d.gcc_min ?? ''; j.current.min = d.current_min ?? '';
+      must('total', d.total_min || d.total_max); must('relevant', d.relevant_min); must('gcc', d.gcc_min); must('current', d.current_min);
+      for (const k of ['visa', 'certificates', 'software', 'skills', 'work', 'duties', 'other']) { j[k].items = d[k]; must(k, d[k].length); }
       j.location.text = d.location; must('location', d.location); j.education.text = d.education; must('education', d.education);
       S.job = j; jobChanged(); closeDialog(); draw(); toast('Form filled in. Please check every field before you continue.');
     } catch (e) { msg.textContent = e.message; btn.disabled = false; btn.textContent = 'Fill in the form'; }
@@ -242,8 +285,8 @@ const reader = () => new Reader(store.keyStore.get(), S.model, (u, m) => { S.spe
 const makeReader = () => (S.engine === 'free' ? (S.local ??= new LocalReader()) : reader());
 const summary = (job) => {
   const IMP = { must: 'Must Have', nice: 'Nice to Have' };
-  const exp = ['relevant', 'total', 'gcc'].filter((k) => job[k].imp !== 'ignore').map((k) => [LABELS[k][0], [job[k].min && `at least ${job[k].min} years`, job[k].max && `at most ${job[k].max} years`].filter(Boolean).join(', ') || 'more is better', job[k].imp]);
-  const rest = ['duties', 'software', 'education', 'certificates', 'visa', 'location', 'other'].filter((k) => job[k].imp !== 'ignore' && (job[k].items?.length || job[k].text?.trim())).map((k) => [LABELS[k][0], job[k].items ? job[k].items.join(k === 'visa' ? ' or ' : ', ') : job[k].text, job[k].imp]);
+  const exp = EXP_KEYS.filter((k) => job[k].imp !== 'ignore' && (k !== 'current' || job.current.min || job.current.max)).map((k) => [LABELS[k][0], [job[k].min && `at least ${job[k].min} years`, job[k].max && `at most ${job[k].max} years`].filter(Boolean).join(', ') || 'more is better', job[k].imp]);
+  const rest = LIST_KEYS.filter((k) => job[k].imp !== 'ignore' && (job[k].items?.length || job[k].text?.trim())).map((k) => [LABELS[k][0], job[k].items ? job[k].items.join(k === 'visa' ? ' or ' : ', ') : job[k].text, job[k].imp]);
   return h('div', { class: 'scroll' }, h('table', {}, h('tbody', { class: 'plain' }, [...exp, ...rest].map(([a, b, c]) => h('tr', {}, h('th', {}, a), h('td', {}, b), h('td', {}, h('span', { class: `tag ${c === 'must' ? 'shortlisted' : ''}` }, IMP[c])))))));
 };
 async function start() {
@@ -295,7 +338,7 @@ function runView() {
 // ---------- 4. results ----------
 const COLS = [
   ['Rank', (r) => r.rank ?? 1e9], ['Rating', (r) => r.score ?? -1], ['Name', (r) => (r.an?.name || r.rec.fileName).toLowerCase()], ['Group', (r) => Object.keys(GROUPS).indexOf(r.group)], ['Reason and warnings', (r) => r.reason],
-  ['Relevant', (r) => r.ev?.exp.relevant.years ?? -1], ['Total', (r) => r.ev?.exp.total.years ?? -1], ['GCC', (r) => r.ev?.exp.gcc.years ?? -1],
+  ['Relevant', (r) => r.ev?.exp.relevant.years ?? -1], ['Total', (r) => r.ev?.exp.total.years ?? -1], ['GCC', (r) => r.ev?.exp.gcc.years ?? -1], ['Current company', (r) => r.ev?.exp.current.years ?? -1],
   ['Visa', (r) => r.an?.visa || ''], ['Location', (r) => r.an?.location || ''], ['Nationality', (r) => r.an?.nationality || ''], ['Phone', (r) => r.an?.phone || ''], ['Email', (r) => r.an?.email || '']
 ];
 function visibleRows() {
@@ -322,7 +365,7 @@ function resultsView() {
         h('td', {}, h('button', { class: 'link', onclick: () => details(r.id) }, r.an?.name || r.rec.fileName), r.an?.profession ? h('div', { class: 'mute' }, r.an.profession) : ''),
         h('td', {}, h('span', { class: `tag ${r.group}` }, GROUP_WORD[r.group])),
         h('td', { class: 'why' }, r.reason, r.warnings.slice(0, 3).map((w) => h('div', { class: 'warn' }, w)), r.warnings.length > 3 ? h('div', { class: 'warn' }, `and ${r.warnings.length - 3} more`) : ''),
-        h('td', { class: 'num' }, yrs(r, 'relevant')), h('td', { class: 'num' }, yrs(r, 'total')), h('td', { class: 'num' }, yrs(r, 'gcc')),
+        h('td', { class: 'num' }, yrs(r, 'relevant')), h('td', { class: 'num' }, yrs(r, 'total')), h('td', { class: 'num' }, yrs(r, 'gcc')), h('td', { class: 'num' }, yrs(r, 'current')),
         h('td', {}, said(r, 'visa')), h('td', {}, said(r, 'location')), h('td', {}, said(r, 'nationality')), h('td', { class: 'num' }, r.an?.phone || ''), h('td', {}, r.an?.email || ''))))),
     rows.length ? '' : h('p', { class: 'pad mute' }, 'No candidates here.'));
   };
@@ -331,7 +374,7 @@ function resultsView() {
   const nats = [...new Set(result.rows.filter((r) => r.an).map((r) => r.an.nationality || 'Not mentioned'))].sort();
   const retry = S.records.filter((r) => (r.status === 'failed' && !r.unreadable) || r.a2error).length;
   const sum = Object.entries(GROUPS).filter(([k]) => c[k]).map(([k]) => c[k]).join(' + ');
-  return [h('div', { class: 'row between' }, h('div', {}, h('h1', {}, `${job.title}: ${plural(c.shortlisted, 'candidate')} shortlisted`), h('p', { class: 'mute' }, `Asked for ${job.shortlist}. Tick or untick candidates to change the shortlist. Open a row to see the resume.`)), h('button', { class: 'main', disabled: running() || !c.shortlisted, onclick: () => saveShortlist() }, 'Save Shortlist')),
+  return [h('div', { class: 'row between' }, h('div', {}, h('h1', {}, `${job.title}: ${plural(c.shortlisted, 'candidate')} shortlisted`), h('p', { class: 'mute' }, `Asked for ${job.shortlist}. Tick or untick candidates to change the shortlist. Open a row to see the resume.`)), h('div', { class: 'row' }, h('button', { disabled: running() || !c.shortlisted, onclick: packDialog }, 'Client Pack'), h('button', { class: 'main', disabled: running() || !c.shortlisted, onclick: () => saveShortlist() }, 'Save Shortlist'))),
     stale() ? h('div', { class: 'note' }, 'These results are for the earlier requirements. ', h('button', { onclick: () => go('run') }, 'Screen again')) : null,
     result.balanced ? h('div', { class: 'note good' }, `All ${result.uploaded} resumes are accounted for: ${sum} = ${result.uploaded}.`) : h('div', { class: 'note bad', role: 'alert' }, c.pending ? `${plural(c.pending, 'resume')} not screened yet. ` : 'The groups do not add up to the number uploaded. ', running() ? 'Screening is still running.' : h('button', { onclick: () => go('run') }, 'Finish screening')),
     c.review || c.failed ? h('div', { class: 'note' }, [c.review && `${plural(c.review, 'resume')} in Needs Review`, c.failed && `${plural(c.failed, 'file')} could not be read`].filter(Boolean).join(' and '), '. Please check them yourself so nobody is missed. ', retry && !running() ? h('button', { onclick: retryFailed }, `Try ${retry} again`) : '') : null,
@@ -356,7 +399,7 @@ async function details(id) {
     h('p', {}, h('br'), r.reason), h('div', { class: 'row' }, move, rec.manual ? h('button', { disabled: running(), onclick: () => change({ manual: '', pick: undefined }) }, 'Undo my move') : null,
       r.group === 'duplicate' ? [h('button', { disabled: running(), onclick: () => change({ keep: Date.now() }) }, 'Keep this one instead'), h('button', { disabled: running(), onclick: () => change({ notDup: true }) }, 'Not a duplicate')] : null),
     list('Please confirm', r.warnings, 'warn'),
-    an ? [h('h3', {}, 'Details'), h('dl', { class: 'facts' }, [['Phone', an.phone], ['Email', an.email], ['Profession', an.profession], ['Location', an.location], ['Visa', an.visa], ['Nationality', an.nationality], ['Relevant experience', ev.exp.relevant.known ? `${ev.exp.relevant.years} years` : ''], ['Total experience', ev.exp.total.known ? `${ev.exp.total.years} years` : ''], ['GCC experience', ev.exp.gcc.known ? `${ev.exp.gcc.years} years` : '']].map(([a, b]) => [h('dt', {}, a), h('dd', {}, b || h('span', { class: 'mute' }, 'Not mentioned'))]))] : null,
+    an ? [h('h3', {}, 'Details'), h('dl', { class: 'facts' }, [['Phone', an.phone], ['Email', an.email], ['Profession', an.profession], ['Location', an.location], ['Visa', an.visa], ['Nationality', an.nationality], ['Relevant experience', ev.exp.relevant.known ? `${ev.exp.relevant.years} years` : ''], ['Total experience', ev.exp.total.known ? `${ev.exp.total.years} years` : ''], ['GCC experience', ev.exp.gcc.known ? `${ev.exp.gcc.years} years` : ''], ['Current company', ev.exp.current.known ? `${ev.exp.current.years} years${ev.exp.current.company ? `, ${ev.exp.current.company}` : ''}` : '']].map(([a, b]) => [h('dt', {}, a), h('dd', {}, b || h('span', { class: 'mute' }, 'Not mentioned'))]))] : null,
     ev?.reqs.length ? [h('h3', {}, 'Your requirements'), ev.reqs.map((q) => h('div', { class: 'req' }, h('span', { class: `status-${q.status}` }, WORD[q.status]), ` ${q.text}`, q.note ? h('span', { class: 'mute' }, ` (${q.note})`) : '', q.evidence ? h('q', {}, q.evidence) : ''))] : null,
     r.score !== null ? [h('h3', {}, 'How the rating was made'), ev.parts.map((p) => h('div', { class: 'bar' }, p.label, h('meter', { min: 0, max: 1, value: p.ratio }), `${Math.round(p.ratio * 100)}% × ${Math.round(p.weight)}`))] : null,
     ev ? [list('Strengths', ev.strengths), list('Gaps', ev.gaps)] : null,
@@ -375,21 +418,32 @@ async function details(id) {
 }
 
 // ---------- save ----------
+/** Asks for a folder and saves into it, or downloads a ZIP where the browser cannot choose folders. */
+async function deliver(problem, make, done) {
+  try {
+    if (window.showDirectoryPicker) {
+      let dir;
+      try { dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'accel-hr' }); } catch (e) { if (e.name === 'AbortError') return; if (e.name !== 'SecurityError' && e.name !== 'NotAllowedError') throw e; }
+      if (dir) { closeDialog(); toast('Saving…'); const b = await make(); const name = await saveToFolder(dir, b); return done(b.count, `the folder "${name}" inside "${dir.name}"`); }
+    }
+    closeDialog(); toast('Preparing the ZIP file…');
+    const b = await make();
+    done(b.count, `"${await saveAsZip(b)}" in your Downloads`);
+  } catch (e) { dialog([h('h2', {}, problem), h('p', {}, `${e.message}. Please try again, or choose another folder.`), h('button', { onclick: closeDialog }, 'Close')]); }
+}
+function packDialog() {
+  compute();
+  const n = result.counts.shortlisted, check = (label, on) => { const i = h('input', { type: 'checkbox', checked: on }); return [i, h('label', { class: 'row pad' }, i, label)]; };
+  const [names, a] = check('Show the candidate names (otherwise "Candidate 01")', false), [rating, b] = check('Show my rating', false), [nationality, c] = check('Show nationality', false);
+  dialog([h('h2', {}, `Client Pack for ${plural(n, 'candidate')}`), h('p', {}, `You get a folder with two parts: "${CLIENT}" has one ACCEL HR profile for each ticked candidate and a comparison sheet. "${PRIVATE}" has the names, phones and emails, only for you.`),
+    a, b, c, h('div', { class: 'note' }, 'Phone, email and links are taken out automatically. Still open every profile and read it before you send it, and send only the client part.'),
+    h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => { const opt = { names: names.checked, rating: rating.checked, nationality: nationality.checked }; deliver('The Client Pack was not saved completely', () => clientPack(activeJob(), result, opt), packed); } }, 'Create the pack'), h('button', { onclick: closeDialog }, 'Cancel'))]);
+}
+const packed = (n, where) => dialog([h('h2', {}, 'Client Pack is ready'), h('p', {}, `${plural(n, 'profile')} and the comparison sheet are in ${where}.`), h('p', {}, `Read each profile, then send only what is inside "${CLIENT}". Keep "${PRIVATE}" for yourself, and delete it when you no longer need it.`), h('p', { class: 'mute' }, 'The original resumes are not in this pack. Use Save Shortlist to keep them.'), h('button', { class: 'main', onclick: closeDialog }, 'Done')]);
 function saveShortlist() {
   compute();
   const c = result.counts;
-  const doSave = async () => {
-    try {
-      if (window.showDirectoryPicker) {
-        let dir;
-        try { dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'accel-hr' }); } catch (e) { if (e.name === 'AbortError') return; if (e.name !== 'SecurityError' && e.name !== 'NotAllowedError') throw e; }
-        if (dir) { closeDialog(); toast('Saving…'); const b = await bundle(activeJob(), result, store.getFile); const name = await saveToFolder(dir, b); return saved(b.count, `the folder "${name}" inside "${dir.name}"`); }
-      }
-      closeDialog(); toast('Preparing the ZIP file…');
-      const b = await bundle(activeJob(), result, store.getFile);
-      saved(b.count, `"${await saveAsZip(b)}" in your Downloads`);
-    } catch (e) { dialog([h('h2', {}, 'The shortlist was not saved completely'), h('p', {}, `${e.message}. Please try again, or choose another folder.`), h('button', { onclick: closeDialog }, 'Close')]); }
-  };
+  const doSave = () => deliver('The shortlist was not saved completely', () => bundle(activeJob(), result, store.getFile), saved);
   const open = [c.review && `${plural(c.review, 'resume')} in Needs Review`, c.failed && `${plural(c.failed, 'file')} that could not be read`, c.pending && `${plural(c.pending, 'resume')} not screened yet`].filter(Boolean);
   if (!open.length) return doSave();
   dialog([h('h2', {}, 'Some resumes still need you'), h('p', {}, `There are ${open.join(' and ')}. A suitable person could be among them. They are listed in the Excel report, but their resumes are not saved with the shortlist.`),
@@ -431,7 +485,7 @@ $('dialog').addEventListener('close', () => { if (!$('dialog').open) $('dialog')
 (async () => {
   try {
     S.jobs = await store.allJobs(); S.engine = await store.getMeta('engine') === 'ai' ? 'ai' : 'free';
-    S.job = { ...blankJob(), ...(await store.getMeta('job')), engine: S.engine };
+    S.job = { ...upgradeJob(await store.getMeta('job')), engine: S.engine };
     S.model = MODELS[await store.getMeta('model')] ? await store.getMeta('model') : DEFAULT_MODEL;
   } catch (e) { toast('This browser is blocking storage (private window?). Work will not be kept.'); }
   draw();

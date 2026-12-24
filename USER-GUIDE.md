@@ -11,12 +11,25 @@ Resumes are read on your own computer and are not uploaded. The app keeps them o
 Send them the link. Nothing needs to be installed. Everyone works separately, and nobody can see another person's resumes.
 
 ## For each position
-1. **Requirements.** Enter the job title and requirements. Add similar titles too, for example "Accounts Executive" for an Accountant, because it helps the reader. Mark each one Must Have, Nice to Have or Ignore. **Save this position** to use it again.
+1. **Requirements.** Enter the job title and requirements. Add similar titles too, for example "Accounts Executive" for an Accountant, because it helps the reader. Mark each one Must Have, Nice to Have or Ignore. A hint under every box shows what to write, and you can press the suggestions (for example **+ VAT return filing**) to add them. **Save this position** to use it again.
 2. **Resumes.** Drop all files or a whole folder.
 3. **Screening.** Check the summary, then press **Start screening** and keep the tab open. Scans and photos take a few seconds each.
 4. **Results.** Look through **Needs Review** and **Failed to Read** first. Open a row to see the original resume beside the findings. Tick or untick candidates, then press **Save Shortlist** and choose a folder.
 
 You get a new folder with the original resumes (for example `01_8.7_Name.pdf`) and an Excel report of every candidate.
+
+## Boxes that need care
+- **Years in current company**: how long the person has stayed with the present employer. Write 4 if the client wants at least 4 years. Promotions in the same company are counted together. If no present job is shown, you get a warning, not a rejection.
+- **Work background**: the fields or companies they must have worked in, for example VAT related, logistics companies, management. It must appear inside the jobs. If it is only in the skills list, you see a warning.
+- **Skills**: what they are good at, for example negotiation or leadership.
+- If you fill a box that is set to Ignore, it changes to Must Have. You can change it back.
+
+## Client Pack
+On the Results page, tick the candidates and press **Client Pack**. You get one folder with two parts:
+- **For the client**: one ACCEL HR profile (Word) for each candidate, and a comparison sheet (Excel).
+- **PRIVATE - do not send**: names, phone numbers and emails, only for you. Delete it when you no longer need it.
+
+Phone numbers, emails and links are removed automatically, and so is the name unless you choose to show it. **Read every profile before you send it**, because unusual resumes can still contain something you do not want to share. Company names are shown. The pack does not contain the original resumes; use Save Shortlist for those.
 
 ## What the groups mean
 | Group | Meaning |

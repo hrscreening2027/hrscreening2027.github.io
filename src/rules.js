@@ -1,34 +1,10 @@
 // The free reader. Works out from plain resume text what the paid AI would otherwise report, using word lists and patterns.
 // When it is not sure it says "not mentioned" or "unclear", so a person checks. It never guesses to reject.
 import { requirementList, GCC } from './logic.js';
+import { FAMILIES, SAME } from './professions.js';
+export { FAMILIES };
 
-// ---------- word lists ----------
-// title: words in a job title. duty: words that describe the work.
-export const FAMILIES = {
-  accounting: { name: 'Accountant', title: 'accountant|accounts?|accounting|book ?keeper|audit(?:or)?|finance|financial (?:analyst|controller)|payables?|receivables?|tax', duty: 'book ?keeping|ledgers?|reconciliations?|accounts (?:payable|receivable)|vat|journal entries|trial balance|balance sheet|financial statements?|petty cash|invoic(?:e|es|ing)|vouchers?|finali[sz]ation|daily accounts|tax returns?|month[- ]end|kept the books' },
-  hr: { name: 'HR / Recruitment', title: 'hr|human resources?|recruit(?:er|ment)|talent acquisition|payroll (?:officer|specialist)|personnel', duty: 'recruitment|sourcing candidates|screening (?:resumes|cvs)|interviews?|onboarding|employee relations|job (?:posting|portals?)|shortlisting|wps|leave management|staff files' },
-  hse: { name: 'HSE / Safety', title: 'hse|qhse|ehs|safety|health and safety', duty: 'risk assessments?|toolbox talks?|site inspections?|nebosh|iosh|osha|incident (?:reports?|investigation)|safety (?:audits?|training|inspections?)|permit to work|method statements?' },
-  admin: { name: 'Admin', title: 'admin(?:istrat(?:or|ive|ion))?|office (?:manager|assistant|coordinator|boy|clerk)|secretary|receptionist|personal assistant|executive assistant|front (?:office|desk)|data entry|typist', duty: 'front (?:office|desk)|office administration|phone calls|correspondence|scheduling meetings|office supplies|travel arrangements|minutes of meetings?|reception' },
-  documents: { name: 'Document Controller', title: 'document controll?er|document control|records? (?:officer|clerk)', duty: 'aconex|transmittals?|document control|submittals?|drawing registers?|data entry' },
-  sales: { name: 'Sales', title: 'sales(?:man|woman|person)?|business development|telesales|tele ?caller|merchandiser|relationship (?:manager|officer)|account (?:manager|executive|director)|key accounts?', duty: 'lead generation|cold calling|sales targets?|clients? visits?|quotations?|closing deals|prospect(?:s|ing)|crm|product demonstrations?|upselling' },
-  marketing: { name: 'Marketing', title: 'marketing|social media|seo|digital marketer|brand|content (?:writer|creator)|copywriter', duty: 'campaigns?|social media|seo|google ads|content creation|branding|newsletters?' },
-  civil: { name: 'Civil Engineer', title: 'civil|site engineer|structural|quantity surveyor|surveyor|architect|foreman|project engineer|planning engineer|draughtsman|draftsman', duty: 'concrete|shop drawings?|boq|site supervision|rebar|formwork|quantity take ?off|structural' },
-  mep: { name: 'Mechanical / Electrical', title: 'mechanical|electrical|electrician|mep|hvac|plumb(?:er|ing)|technician|maintenance|welder|fabricator|mechanic|carpenter|mason|painter', duty: 'hvac|wiring|preventive maintenance|troubleshooting equipment|cable|pumps|chillers?|welding' },
-  it: { name: 'IT', title: 'software|developer|programmer|it (?:support|manager|officer|administrator|engineer|executive|specialist)|network|system administrator|web|data (?:analyst|scientist|engineer)|helpdesk|full ?stack', duty: 'javascript|python|java|servers?|network(?:ing)? (?:configuration|devices)|debugging|databases?|sql|html|active directory' },
-  driver: { name: 'Driver', title: 'driver|chauffeur|delivery (?:man|rider|boy)|rider', duty: 'driving|deliver(?:y|ies) routes?|vehicle checks?|passengers' },
-  logistics: { name: 'Logistics / Warehouse', title: 'logistics|warehouse|store ?keeper|storekeeper|inventory|supply chain|shipping|freight|import|export|forklift|helper|loader|packer', duty: 'stock counts?|inventory|bills? of lading|customs clearance|shipments?|dispatch|warehous(?:e|ing)' },
-  purchase: { name: 'Procurement', title: 'procurement|purchas(?:e|er|ing)|buyer|sourcing', duty: 'purchase orders?|suppliers?|vendors?|rfqs?|negotiat(?:e|ed|ing|ion)' },
-  service: { name: 'Customer Service', title: 'customer (?:service|care|support|relations?)|call cent(?:er|re)|cashier|guest relations?|teller', duty: 'customer (?:complaints?|queries|inquiries)|inbound calls|cash counter|pos machine|billing counter' },
-  hospitality: { name: 'Hospitality', title: 'chef|cook|waiter|waitress|barista|kitchen|housekeep(?:er|ing)|hotel|restaurant|cleaner|butler|steward|bartender|commis', duty: 'food preparation|menu|kitchen hygiene|serving guests|table service|room cleaning|haccp' },
-  teaching: { name: 'Teacher', title: 'teacher|lecturer|tutor|professor|instructor|trainer|principal', duty: 'lesson plans?|classroom|students|curriculum|syllabus' },
-  health: { name: 'Healthcare', title: 'nurse|doctor|physician|pharmacist|physiotherapist|dentist|caregiver|medical|lab(?:oratory)? technician|paramedic', duty: 'patients?|medication|vital signs|clinical|wards?|dispensing' },
-  legal: { name: 'Legal', title: 'lawyer|legal|advocate|paralegal|pro\\b|public relations? officer', duty: 'contracts drafting|litigation|legal advice|court' },
-  design: { name: 'Designer', title: 'designer|graphic|video editor|photographer|animator|interior', duty: 'photoshop|illustrator|figma|3ds max|layouts|video editing' },
-  security: { name: 'Security', title: 'security (?:guard|officer|supervisor)|watchman|cctv', duty: 'patrol(?:ling|s)?|access control|cctv monitoring' },
-  quality: { name: 'Quality', title: 'quality|qa|qc|qa/qc', duty: 'quality (?:inspections?|control|checks?)|iso 9001|non[- ]conformance' },
-};
-for (const f of Object.values(FAMILIES)) { f.t = new RegExp(`(?<![a-z])(?:${f.title})(?![a-z])`, 'i'); f.d = new RegExp(`(?<![a-z])(?:${f.duty})(?![a-z])`, 'gi'); }
-
+// ---------- word lists (professions and synonyms are in professions.js) ----------
 const TITLE_NOUN = /(?<![a-z])(manager|executive|officer|assistant|engineer|supervisor|coordinator|specialist|analyst|clerk|consultant|director|head|lead|leader|intern|trainee|representative|agent|associate|operator|controller|administrator|inspector|partner|owner|advisor|staff|worker|technician|in[- ]?charge)(?![a-z])/i;
 const GENERIC = new Set('senior junior sr jr assistant asst executive manager officer coordinator supervisor specialist lead head chief general trainee intern part time full freelance the of and cum in a for to staff associate'.split(' '));
 
@@ -39,25 +15,11 @@ const PLACES = {
   Pakistan: 'pakistan|karachi|lahore|islamabad|rawalpindi|faisalabad|peshawar|multan|sialkot', Bangladesh: 'bangladesh|dhaka|chittagong|sylhet', Nepal: 'nepal|kathmandu|pokhara', 'Sri Lanka': 'sri lanka|colombo|kandy',
   Philippines: 'philippines|manila|quezon city|cebu|davao|makati|laguna|cavite', Egypt: 'egypt|cairo|alexandria|giza', Jordan: 'jordan|amman', Lebanon: 'lebanon|beirut', Syria: 'syria|damascus|aleppo', Sudan: 'sudan|khartoum', Morocco: 'morocco|casablanca|rabat', Tunisia: 'tunisia|tunis',
   Kenya: 'kenya|nairobi|mombasa', Uganda: 'uganda|kampala', Nigeria: 'nigeria|lagos|abuja', Ghana: 'ghana|accra', Ethiopia: 'ethiopia|addis ababa', Cameroon: 'cameroon|douala', 'South Africa': 'south africa|johannesburg|cape town|durban',
-  'United Kingdom': 'united kingdom|uk|england|london|manchester|birmingham', 'United States': 'united states|usa|new york|california|texas', Canada: 'canada|toronto|vancouver', Turkey: 'turkey|istanbul|ankara', China: 'china|beijing|shanghai|shenzhen', Singapore: 'singapore', Malaysia: 'malaysia|kuala lumpur', Indonesia: 'indonesia|jakarta', Iran: 'iran|tehran', Iraq: 'iraq|baghdad|erbil', Yemen: 'yemen|sanaa|aden', Russia: 'russia|moscow', Uzbekistan: 'uzbekistan|tashkent', France: 'france|paris', Germany: 'germany|berlin', Italy: 'italy|rome|milan', Spain: 'spain|madrid',
+  'United Kingdom': 'united kingdom|uk|england|london|manchester|birmingham', 'United States': 'united states|usa|new york|california|texas', Canada: 'canada|toronto|vancouver', Turkey: 'turkey|istanbul|ankara', China: 'china|beijing|shanghai|shenzhen', Singapore: 'singapore', Malaysia: 'malaysia|kuala lumpur', Indonesia: 'indonesia|jakarta', Iran: 'iran|tehran', Iraq: 'iraq|baghdad|erbil', Yemen: 'yemen|sanaa|aden', Russia: 'russia|moscow', Uzbekistan: 'uzbekistan|tashkent', France: 'france|paris', Germany: 'germany|berlin', Italy: 'italy|rome|milan', Spain: 'spain|madrid|barcelona', Portugal: 'portugal|lisbon|porto', Netherlands: 'netherlands|holland|amsterdam', Ireland: 'ireland|dublin', Belgium: 'belgium|brussels', Sweden: 'sweden|stockholm', Switzerland: 'switzerland|zurich|geneva', Austria: 'austria|vienna', Poland: 'poland|warsaw', Ukraine: 'ukraine|kyiv|kiev', Romania: 'romania|bucharest', Serbia: 'serbia|belgrade', Greece: 'greece|athens', Australia: 'australia|sydney|melbourne', 'New Zealand': 'new zealand|auckland', Japan: 'japan|tokyo', 'South Korea': 'south korea|seoul', Thailand: 'thailand|bangkok', Vietnam: 'vietnam|hanoi', Maldives: 'maldives', Afghanistan: 'afghanistan|kabul', Algeria: 'algeria|algiers', Libya: 'libya|tripoli', Palestine: 'palestine|gaza|ramallah', Tanzania: 'tanzania|dar es salaam', Rwanda: 'rwanda|kigali', Zimbabwe: 'zimbabwe|harare', Zambia: 'zambia|lusaka', Senegal: 'senegal|dakar', Kazakhstan: 'kazakhstan|almaty', Azerbaijan: 'azerbaijan|baku', Brazil: 'brazil|sao paulo', Mexico: 'mexico',
 };
 const PLACE_RE = Object.entries(PLACES).map(([c, p]) => [c, new RegExp(`(?<![a-z])(?:${p})(?![a-z])`, 'i')]);
 const EMIRATES = ['dubai', 'abu dhabi', 'sharjah', 'ajman', 'ras al khaimah', 'fujairah', 'umm al quwain', 'al ain'];
 const DEMONYMS = { indian: 'India', pakistani: 'Pakistan', bangladeshi: 'Bangladesh', nepali: 'Nepal', nepalese: 'Nepal', 'sri lankan': 'Sri Lanka', srilankan: 'Sri Lanka', filipino: 'Philippines', filipina: 'Philippines', philippine: 'Philippines', egyptian: 'Egypt', jordanian: 'Jordan', lebanese: 'Lebanon', syrian: 'Syria', sudanese: 'Sudan', moroccan: 'Morocco', tunisian: 'Tunisia', kenyan: 'Kenya', ugandan: 'Uganda', nigerian: 'Nigeria', ghanaian: 'Ghana', ethiopian: 'Ethiopia', cameroonian: 'Cameroon', 'south african': 'South Africa', british: 'United Kingdom', american: 'United States', canadian: 'Canada', turkish: 'Turkey', chinese: 'China', emirati: 'United Arab Emirates', omani: 'Oman', saudi: 'Saudi Arabia', yemeni: 'Yemen', iraqi: 'Iraq', iranian: 'Iran', palestinian: 'Palestine', russian: 'Russia', uzbek: 'Uzbekistan', indonesian: 'Indonesia', malaysian: 'Malaysia', french: 'France', german: 'Germany', italian: 'Italy', spanish: 'Spain' };
-
-// Each group holds different ways to write the same thing.
-const SAME = [
-  ['tally', 'tally erp', 'tally erp 9', 'tally prime'], ['excel', 'ms excel', 'microsoft excel', 'ms office', 'ms-office', 'msoffice', 'microsoft office', 'office 365', 'advanced excel'], ['word', 'ms word', 'microsoft word', 'ms office', 'ms-office', 'microsoft office'],
-  ['quickbooks', 'quick books', 'qb'], ['sap', 'sap fico', 'sap b1'], ['autocad', 'auto cad'], ['photoshop', 'adobe photoshop', 'adobe creative suite'],
-  ['uae vat certificate', 'vat certificate', 'vat certified', 'vat training', 'vat course', 'certificate in vat', 'certified vat'], ['nebosh', 'nebosh igc'], ['acca', 'association of chartered certified accountants'], ['cma', 'certified management accountant'],
-  ['uae driving licence', 'uae driving license', 'driving license', 'driving licence', 'uae license', 'valid driving', 'light vehicle license', 'light vehicle licence', 'lmv license'],
-  ['basic accounts', 'manage basic accounts', 'basic accounting', 'daily accounts', 'bookkeeping', 'book keeping', 'book-keeping', 'accounts payable', 'accounts receivable', 'ledger', 'journal entries', 'bank reconciliation', 'trial balance', 'day to day accounts', 'day-to-day accounting', 'petty cash', 'finalization of accounts', 'preparing accounts', 'prepared accounts', 'kept the books'],
-  ['vat documentation', 'vat', 'vat return', 'vat filing', 'value added tax', 'tax return', 'fta portal'],
-  ['document control', 'documents controller', 'document controller', 'documents control', 'document management', 'documentation', 'filing', 'maintain records', 'maintaining records', 'maintained records', 'record keeping', 'invoices and documents'],
-  ['lead generation', 'lead generations', 'generating leads', 'generate leads', 'generated leads', 'cold calling', 'prospecting', 'new leads', 'business development'],
-  ['payroll', 'salary processing', 'wps', 'wages protection'], ['recruitment', 'recruiting', 'hiring', 'talent acquisition', 'sourcing candidates', 'end to end recruitment'], ['risk assessment', 'risk assessments', 'hazard identification', 'hira'], ['site inspection', 'site inspections', 'safety inspection', 'safety inspections', 'safety audit'],
-  ['customer service', 'customer care', 'customer support', 'handling customers', 'customer queries'], ['english', 'fluent in english', 'english fluent'], ['arabic', 'fluent in arabic'],
-];
 
 const VISA = {
   personal: /\b(own|personal|husband'?s?|father'?s?|spouse'?s?|wife'?s?|family|parents?'?|dependent|golden|green|free ?lance|self[- ]sponsored?|investor|partner)\b/i,
@@ -95,11 +57,27 @@ const stem = (w) => (w.length > 5 ? w.replace(/(?:isations?|izations?|ations?|me
 const countryOf = (text) => { let best = null; for (const [c, re] of PLACE_RE) { const m = re.exec(text); if (m && (!best || m.index < best.i)) best = { c, i: m.index }; } return best?.c || ''; };
 const negated = (line, at) => /(?:\bno\b|\bnot\b|\bwithout\b|\black of\b|\bdon'?t have\b)[^.,;]{0,28}$/.test(line.slice(0, at));
 
+// "should work in logistic companies" -> "logistic": words that people add around the thing they mean.
+const FILLER = new Set('should must can have has had having worked work works working with in at on of the a an and or for his her their they who related relation field fields area areas type kind industry industries sector sectors company companies organisation organisations organization organizations firm firms background experience experienced knowledge good strong etc like doing do where which some any person candidate be able to where'.split(' '));
+const core = (t) => { const w = t.replace(/^(?:day to day|daily) (?=.)/, '').split(' ').filter((x) => x && !FILLER.has(x)); return w.join(' ') || t; };
+const stems = (t) => t.split(' ').map(stem).join(' ');
+const GROUPS = SAME.map((g) => { const one = g[0].startsWith('>'); const forms = g.map((x) => norm(x.replace(/^>/, '')).trim()); return { one, forms, keys: new Set((one ? forms.slice(0, 1) : forms).flatMap((f) => [stems(f), stems(core(f))])) }; });
+/** All accepted ways to write an item. */
+function formsOf(item) {
+  const want = norm(item).trim(), short = core(want), forms = new Set([want, short]);
+  for (const g of GROUPS) if (g.keys.has(stems(want)) || g.keys.has(stems(short))) g.forms.forEach((f) => forms.add(f));
+  return { want: short, forms };
+}
+/** Splits a phrase into known ideas, only when they cover every word of it. */
+function partsOf(want) {
+  let left = ` ${stems(want)} `; const out = [];
+  const keys = GROUPS.flatMap((g) => [...g.keys].map((k) => [k, g.forms[0]])).sort((a, b) => b[0].length - a[0].length);
+  for (const [k, name] of keys) if (left.includes(` ${k} `)) { left = left.replace(` ${k} `, ' | '); if (!out.includes(name)) out.push(name); }
+  return /^[\s|]*$/.test(left) ? out : [];
+}
 /** Finds an item, or another way of writing it, in the resume. */
 export function findItem(item, lines) {
-  const want = norm(item).trim();
-  const forms = new Set([want]);
-  for (const g of SAME) if (g[0] === want || g.some((x) => norm(x).trim() === want)) g.forEach((x) => forms.add(norm(x).trim()));
+  const { want, forms } = formsOf(item);
   let no = null;
   for (const form of forms) for (const l of lines) {
     const n = norm(l), at = n.indexOf(` ${form} `);
@@ -108,6 +86,13 @@ export function findItem(item, lines) {
     return { status: 'met', evidence: quote(l), note: '' };
   }
   if (no) return { status: 'not_met', evidence: quote(no), note: 'the resume says so' };
+  // Two known ideas in one phrase, such as "management where improved business": each is looked for on its own.
+  const parts = partsOf(want);
+  if (parts.length > 1) {
+    const got = parts.map((p) => findItem(p, lines)), hit = got.filter((x) => x.status === 'met');
+    if (hit.length === parts.length) return { status: 'met', evidence: quote([...new Set(hit.map((x) => x.evidence))].join(' / ')), note: '' };
+    if (hit.length) return { ...hit[0], status: 'partial', note: `only part of this was found: ${parts.filter((_, i) => got[i].status === 'met').join(', ')}` };
+  }
   const words = want.split(' ').filter((w) => w.length > 2 && !['and', 'the', 'with', 'for', 'manage', 'managing', 'good', 'basic', 'knowledge', 'skills', 'etc', 'experience', 'certificate', 'certification'].includes(w)).map(stem);
   if (!words.length) return { status: 'not_mentioned', evidence: '', note: '' };
   let best = { n: 0, l: '' };
@@ -125,8 +110,8 @@ export function findItem(item, lines) {
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 const MON = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
 const POINT = `(?:(?:\\d{1,2}(?:st|nd|rd|th)?[ ./-])?${MON}[ .,'/-]*(?:(?:19|20)\\d{2}|\\d{2}(?!\\d))|\\d{1,2}[./-]\\d{1,2}[./-](?:19|20)\\d{2}|\\d{1,2} ?[./-] ?(?:19|20)\\d{2}|(?:19|20)\\d{2}[./-]\\d{1,2}(?!\\d)|(?:19|20)\\d{2})`;
-const NOW = "(?:present|current(?:ly)?(?: working)?|till (?:date|now|today)|to date|until now|now|today|ongoing|continuing|till|to-date|still working)";
-const RANGE = new RegExp(`(?<![\\d+])(${POINT})\\s*(?:-+|to|till|until|~|–)\\s*(${NOW}|${POINT})(?![\\d])`, 'gi');
+const NOW = "(?:present|current(?:ly)?(?: working)?|till (?:date|now|today)|to date|until now|now|today|ongoing|continuing|till|to-date|still working|date\\b(?! of)|onwards?)";
+const RANGE = new RegExp(`(?<![\\d+])(${POINT})\\s*(?:-+|(?:up )?to|till|until|~|–|(?=onwards?\\b))\\s*(${NOW}|${POINT})(?![\\d])`, 'gi');
 const SINCE = new RegExp(`\\b(?:since|from)\\s+(${POINT})(?!\\s*(?:-|to|till|until))`, 'gi');
 function point(t) {
   t = t.toLowerCase().trim();
@@ -172,6 +157,10 @@ function sectionize(lines) {
   });
 }
 
+// Personal details that follow the last job without a heading of their own.
+export const PERSONAL = /^(?:nationality|date of birth|d\.?o\.?b|birth ?date|age|gender|sex|religion|marital(?: status)?|visa(?: status| type)?|passport(?: (?:no|number|details))?|address|(?:permanent|present|current|home) address|father'?s? name|mother'?s? name|spouse|husband|emirates id|mobile|phone|contact|e-?mail|whatsapp|linkedin|languages?|references?|declaration|height|weight|full name|name)\b\s*(?:no\.?|number)?\s*(?:[:|-]|$)/i;
+// headings and labels inside a job are not duties
+const isLabel = (x) => /^(?:responsibilit|dut(?:y|ies)|key (?:resp|dut|role|achiev)|company|designation|duration|location|employer)[^:]{0,24}:?/i.test(x) && x.length < 60;
 function readJobs(rows, want, dutyItems) {
   const spots = [];
   rows.forEach((r, i) => {
@@ -192,6 +181,9 @@ function readJobs(rows, want, dutyItems) {
     if (labelled !== undefined) { title = rows[labelled].l.replace(/^[^:-]+[:-]\s*/, ''); at = labelled; }
     else if (own && isTitle(own)) title = own;
     else { const j = near.find((x) => isTitle(rows[x].l)); if (j !== undefined) { title = rows[j].l; at = j; } }
+    // When the title is written under the dates, the company is under them too. The lines above belong to the job before.
+    if (at > s.i) for (let n = near.length; n--;) if (near[n] < s.i) near.splice(n, 1);
+    if (k) for (let n = near.length; n--;) if (near[n] < at - 1) near.splice(n, 1); // further up is the job before
     // the text of this job: up to the next date line, without the lines that introduce the next job
     const body = [];
     for (let j = s.i + 1; j < Math.min(next, rows.length) && !rows[j].head; j++) if (j !== at) body.push(rows[j].l);
@@ -202,14 +194,15 @@ function readJobs(rows, want, dutyItems) {
     // "Accountant, Blue Creek Trading": the profession is judged from the title part only
     const cut = title.split(/\s+(?:at|with|in|@)\s+|\s*[|,;]\s*|\s+-\s+/);
     const pick = cut.find((x) => titleMatch(x, want) && isTitle(x)) || cut.find((x) => isTitle(x)) || cut[0] || '';
-    const beside = (at === s.i ? [s.i + 1, s.i - 1] : near).filter((j) => near.includes(j)).map((j) => rows[j].l).filter((x) => x !== title && !isTitle(x) && x.length < 70);
-    const firm = beside.find((x) => countryOf(x) || /\b(llc|l\.l\.c|ltd|limited|pvt|fz[ec]o?|group|trading|company|co\.|inc|est)\b/i.test(x)) || beside[0];
+    const beside = (at === s.i ? [s.i + 1, s.i - 1] : near).filter((j) => near.includes(j)).map((j) => rows[j].l).filter((x) => x !== title && x.length < 70 && (!isTitle(x) || (countryOf(x) && !TITLE_NOUN.test(x))));
+    const sure = beside.find((x) => countryOf(x) || /\b(llc|l\.l\.c|ltd|limited|pvt|fz[ec]o?|group|trading|company|co\.|inc|est)\b/i.test(x)), firm = sure || beside[0];
     const fams = familiesIn(pick), text = body.join('\n');
     const hits = dutyHits(text, want.family) + dutyItems.filter((d) => findItem(d, body).status === 'met').length;
     let relevance = 'none';
     if (pick && titleMatch(pick, want)) relevance = /\b(cum|and|&)\b|\/|&/i.test(pick) && fams.some((f) => f !== want.family) ? 'partial' : 'full';
     else if (hits >= 2) relevance = 'partial';
-    jobs.push({ title: clean(pick).replace(/^\d{1,2}\s*[).:-]\s*/, '') || 'Title not clear', company: clean((cut.filter((x) => x !== pick).join(', ') || (at !== s.i ? own : '') || firm || '')).slice(0, 80), country: countryOf(around) || countryOf(body.slice(0, 2).join(' ')), start: s.start, end: s.end, relevance, evidence: quote(body.find((x) => x.length > 25) || rows[at].l), fams });
+    const named = cut.filter((x) => x !== pick).join(', ') || (at !== s.i ? own : '');
+    jobs.push({ title: clean(pick).replace(/^(?:\d{1,2}\s*[).:-]|[:;.-])\s*/, '') || 'Title not clear', company: clean(named || firm || '').replace(/^(?:company(?: name)?|employer|organi[sz]ation)\s*[:-]\s*/i, '').replace(/[\s,.(-]*(?:\b(?:from|since|working)\b|\((?:present|current)?)?[\s,.(-]*$/i, '').slice(0, 80), company_guess: !named && !sure, points: body.slice(0, Math.max(0, body.findIndex((x) => PERSONAL.test(x)) + 1 || body.length + 1) - 1).filter((x) => x.length > 14 && x !== firm && !isLabel(x)).slice(0, 6).map((x) => x.slice(0, 220)), country: countryOf(`${own} | ${title}`) || countryOf(sure || '') || countryOf(around) || countryOf(body.slice(0, 2).join(' ')), start: s.start, end: s.end, relevance, evidence: quote(body.find((x) => x.length > 25) || rows[at].l), fams });
   });
   return jobs;
 }
@@ -218,13 +211,13 @@ function level(text) { for (const [n, re] of LEVELS) if (re.test(text)) return n
 
 function readName(rows, email, joined) {
   const lines = rows.map((r) => r.l);
-  const said = lines.slice(0, 40).map((l) => /^(?:full |candidate )?name\s*[:-]\s*([\p{L} .'-]{3,50})/iu.exec(l)?.[1]).find(Boolean);
+  const said = lines.slice(0, 40).map((l) => /^(?:full |candidate )?name\s*[:|-]\s*([\p{L} .'-]{3,50})/iu.exec(l)?.[1]).find(Boolean);
   if (said) return clean(said);
   if (joined) return joined[0] + joined.slice(1).toLowerCase();
   for (const raw of rows.filter((r) => !r.head && !['skills', 'certs', 'education', 'work'].includes(r.s)).map((r) => r.l).slice(0, 12)) for (const l of raw.split(/\s*[|,]\s*/)) {
     const t = l.replace(/^(?:mr|mrs|ms|dr|miss)\.?\s+/i, '').trim(), w = t.split(/\s+/);
     if (w.length < 2 || w.length > 5 || !/^[\p{L} .'-]+$/u.test(t) || t.length > 45) continue;
-    if (/\b(resume|curriculum|vitae|cv|address|profile|summary|objective|personal|contact|details|experience|skills|education|phone|mobile|email|professional|career|years?|system|certificate)\b/i.test(t) || isTitle(t) || countryOf(t)) continue;
+    if (/\b(resume|curriculum|vitae|cv|bio|data|address|profile|summary|objective|personal|contact|details|experience|skills|education|phone|mobile|email|professional|career|years?|system|certificate)\b/i.test(t) || isTitle(t) || countryOf(t)) continue;
     if (!w.every((x) => /^\p{Lu}/u.test(x) || /^(?:al|bin|binti|de|da|van|el|dela|s|k)$/i.test(x))) continue;
     return t === t.toUpperCase() ? t.toLowerCase().replace(/(^|[\s'-])\p{L}/gu, (c) => c.toUpperCase()) : t;
   }
@@ -251,7 +244,7 @@ export function readText(text, job, { second = false, scanned = false } = {}) {
     for (const l of workLines) {
       if (l.length > 90 || /[a-z]\.$/.test(l) || !isTitle(l) || jobs.length >= 6) continue;
       const cut = l.split(/\s+(?:at|with|@)\s+|\s*[|,;]\s*|\s+-\s+/), pick = cut.find((x) => isTitle(x));
-      jobs.push({ title: pick, company: cut.filter((x) => x !== pick).join(', '), country: countryOf(l), start: '', end: '', relevance: titleMatch(pick, want) ? 'full' : 'none', evidence: quote(l), fams: familiesIn(pick) });
+      jobs.push({ title: pick, company: cut.filter((x) => x !== pick).join(', '), country: countryOf(l), start: '', end: '', relevance: titleMatch(pick, want) ? 'full' : 'none', evidence: quote(l), points: [], fams: familiesIn(pick) });
     }
   }
 
@@ -287,7 +280,7 @@ export function readText(text, job, { second = false, scanned = false } = {}) {
   // The second look also asks whether some jobs of this kind were missed because no date was found beside them.
   if (second && full.length) {
     const mentions = workLines.filter((l) => l.length < 90 && isTitle(l) && titleMatch(l, want) && !/[a-z]\.$/.test(l)).length;
-    if (mentions > full.length + part.length) jobs.push({ title: job.title, company: '', country: '', start: '', end: '', relevance: 'full', evidence: 'Another job of this kind seems to have no clear dates', fams: [] });
+    if (mentions > full.length + part.length) jobs.push({ title: job.title, company: '', country: '', start: '', end: '', relevance: 'full', evidence: 'Another job of this kind seems to have no clear dates', points: [], fams: [] });
   }
 
   // ---------- facts ----------
@@ -297,12 +290,12 @@ export function readText(text, job, { second = false, scanned = false } = {}) {
     const after = natLine.slice(natLine.search(/nationality/i) + 11).toLowerCase(), next = lines[lines.indexOf(natLine) + 1]?.toLowerCase() || '';
     for (const t of [after, after.replace(/\W/g, '').length < 3 ? next : '']) if (!nationality) nationality = Object.entries(DEMONYMS).find(([d]) => new RegExp(`\\b${d}\\b`).test(t.slice(0, 40)))?.[1] || countryOf(t.slice(0, 40));
   }
-  const visaLines = lines.map((l, i) => (/\bvisa\s*(?:status|type)?\s*[:-]?\s*$/i.test(l) && l.length < 16 ? `${l} ${lines[i + 1] || ''}` : l)).filter((l) => l.length < 130 && /\bvisa\b/i.test(l) && (/visa\s*(?:status|type|validity)?\s*[:-]/i.test(l) || !/\b(process|processing|stamping|applications?|renewals?|handled|handling|arrang\w+|manag\w+|card|formalities)\b/i.test(l)) && Object.values(VISA).some((re) => re.test(l)));
+  const visaLines = lines.map((l, i) => (/\bvisa\s*(?:status|type)?\s*[:-]?\s*$/i.test(l) && l.length < 16 ? `${l} ${lines[i + 1] || ''}` : l)).filter((l) => l.length < 130 && /\bvisa\b/i.test(l) && (/visa\s*(?:status|type|validity)?\s*[:|-]/i.test(l) || !/\b(process|processing|stamping|applications?|renewals?|handled|handling|arrang\w+|manag\w+|card|formalities)\b/i.test(l)) && Object.values(VISA).some((re) => re.test(l)));
   const visaText = visaLines[0] || '';
-  const visa = visaText ? quote(visaText.replace(/^.*?visa\s*(?:status|type)?\s*[:-]\s*/i, '')) : '';
+  const visa = visaText ? quote(visaText.replace(/^.*?visa\s*(?:status|type)?\s*[:|-]\s*/i, '')) : '';
   const homeLine = /\b(permanent|home (?:country|town|address)|native|passport|father|place of (?:birth|issue))\b/i;
-  const place = lines.filter((l) => /^(?:current |present |residential |my )?(?:address|location|residence|residing|city|based)\b/i.test(l) && !homeLine.test(l)).map((l) => (l.replace(/^[^:]*:?\s*/, '').length < 4 ? `${l} ${lines[lines.indexOf(l) + 1] || ''}` : l));
-  const topPlace = rows.slice(0, 9).map((r) => r.l).filter((l) => l.length < 90 && countryOf(l) && !homeLine.test(l) && !isTitle(l) && !/nationality/i.test(l));
+  const place = lines.filter((l) => /^(?:current |present |residential |my )?(?:address|location|residence|residing|city|based)\b/i.test(l) && !homeLine.test(l)).map((l) => (l.replace(/^(?:current |present |residential |my )?(?:address|location|residence|residing|city|based)\s*(?:in|:|\||-)?\s*/i, '').length < 4 ? `${l} ${lines[lines.indexOf(l) + 1] || ''}` : l));
+  const topPlace = rows.slice(0, 9).filter((r) => !['work', 'education', 'skills', 'certs'].includes(r.s) && !/[a-z]{3}\.$/.test(r.l)).map((r) => r.l).filter((l) => l.length < 90 && countryOf(l) && !homeLine.test(l) && !isTitle(l) && !/nationality/i.test(l));
   const addr = place.find(countryOf) || topPlace[0] || '';
   const current = jobs.find((j) => j.end === 'present' && j.country);
 
@@ -349,17 +342,27 @@ export function readText(text, job, { second = false, scanned = false } = {}) {
   const none = () => ({ status: 'not_mentioned', evidence: '', note: '' });
   const met = (l) => ({ status: 'met', evidence: quote(l), note: '' });
   const no = (l, note) => ({ status: 'not_met', evidence: quote(l), note });
-  const listOf = { cert: job.certificates.items, soft: job.software.items, duty: job.duties.items, other: job.other.items };
+  const listOf = { cert: job.certificates.items, soft: job.software.items, duty: job.duties.items, other: job.other.items, skill: job.skills.items, field: job.work.items };
+  // The work background must be shown in the jobs. A word in the skills list or the objective is only a hint.
+  let history = rows.filter((r) => r.s === 'work' && !r.head).map((r) => r.l);
+  if (!history.length && jobs.length) history = rows.filter((r) => !r.head && !['skills', 'certs', 'education', 'personal', 'summary', 'other'].includes(r.s)).map((r) => r.l).slice(1);
+  const inHistory = (item) => {
+    const a = findItem(item, history);
+    if (a.status === 'met') { const j = jobs.find((x) => findItem(item, [x.title, x.company, ...x.points]).status === 'met'); return { ...a, note: j?.company ? `at ${j.company}` : '' }; }
+    const b = findItem(item, lines);
+    if (b.status === 'met') return { status: 'partial', evidence: b.evidence, note: 'mentioned, but not shown in the jobs' };
+    return a.status === 'not_mentioned' ? b : a;
+  };
   const requirements = requirementList(job).map((r) => {
     if (check[r.id]) return { id: r.id, ...check[r.id](r) };
     const [, kind, n] = /^([a-z]+)(\d+)$/.exec(r.id);
-    return { id: r.id, ...findItem(listOf[kind][n - 1], lines) };
+    return { id: r.id, ...(kind === 'field' ? inHistory(listOf.field[n - 1]) : findItem(listOf[kind][n - 1], lines)) };
   });
 
   // ---------- is it one resume? ----------
   const signs = [email || phone, rows.some((r) => r.head && r.s === 'work') || jobs.length, degreeLines.length, rows.some((r) => r.head && r.s === 'skills') || headline, visaText || natLine].filter(Boolean).length;
   const covers = lines.filter((l) => /^(?:second |the )?(?:curriculum vitae|resume|cv|bio ?data)\b/i.test(l) && l.length < 60).length;
-  const names = new Set(lines.map((l) => /^(?:full |candidate )?name\s*[:-]\s*([\p{L} .'-]{3,50})/iu.exec(l)?.[1].toLowerCase().trim()).filter(Boolean));
+  const names = new Set(lines.map((l) => /^(?:full |candidate )?name\s*[:|-]\s*([\p{L} .'-]{3,50})/iu.exec(l)?.[1].toLowerCase().trim()).filter(Boolean));
   const mails = new Set([...all.matchAll(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g)].map((m) => m[0].toLowerCase()));
   const second1 = lines.some((l) => /^second resume\b/i.test(l));
   const people_count = (covers > 1 && mails.size > 1) || (names.size > 1 && mails.size > 1) || (second1 && mails.size > 1) ? 2 : 1;
@@ -367,12 +370,29 @@ export function readText(text, job, { second = false, scanned = false } = {}) {
   const good = requirements.filter((r) => r.status === 'met'), label = Object.fromEntries(requirementList(job).map((r) => [r.id, r.text]));
   return {
     is_resume: signs >= 2 || foreign, people_count, name: readName(rows, email, joined), phone, email, nationality,
-    location: addr ? quote(addr.replace(/^(?:current |present |residential |my )?(?:address|location|residence|residing|city)\s*(?:in|:|-)?\s*/i, '')) : current ? `Works in ${current.country}` : '', visa,
+    location: addr ? quote(onlyPlace(addr).replace(/^(?:current |present |residential |my )?(?:address|location|residence|residing|city|based)\s*(?:in\b|:|\||-)?\s*/i, '')) : current ? `Works in ${current.country}` : '', visa,
     profession, profile_match, profile_reason, profile_evidence: '', jobs: jobs.map(({ fams, ...j }) => j),
     no_experience: !jobs.length && /\bfresher\b|\bno (?:work )?experience\b/i.test(all), stated_total_years, stated_relevant_years, stated_gcc_years,
     requirements, strengths: [...full.slice(0, 2).map((j) => `${j.title}${j.company ? `, ${j.company}` : ''}`), ...good.slice(0, 2).map((r) => label[r.id])].slice(0, 4), gaps: [],
     hidden_instructions: /\b(?:ignore|disregard) (?:all|any|the|previous|above)[^\n]{0,30}(?:rules|instructions|prompts?)|rate this (?:candidate|resume|applicant)|\bsystem\s*:\s*\w+/i.test(all),
+    education: degreeLines.filter((l) => l.length < 160).slice(0, 3).map(quote), skill_lines: rows.filter((r) => r.s === 'skills' && !r.head && r.l.length > 2 && r.l.length < 160).slice(0, 8).map((r) => r.l),
     scanned, free: true,
   };
 }
 export { GCC };
+
+/** Takes the email, phone and name out of a line such as "Faisal Noor, Dubai UAE, 050 999 8888, f@example.com". */
+function onlyPlace(line) {
+  const parts = line.split(/\s*\|\s*/), part = parts.length > 1 && /@|\d{7}/.test(line.replace(/[ ()-]/g, '')) ? parts.find(countryOf) || line : line;
+  const t = part.replace(/[\w.+-]+@[\w.-]+/g, ' ').replace(/(?:\+|00)?\d[\d ()-]{7,}\d/g, ' ').replace(/\s*[,|]\s*(?=[,|]|$)/g, '').replace(/ {2,}/g, ' ').replace(/^[\s,|]+/, '').trim();
+  const bits = t.split(/\s*,\s*/), from = bits.findIndex(countryOf);
+  return t !== part && from > 0 && /^\p{Lu}[\p{L}'-]+(?: \p{Lu}[\p{L}'-]+)+$/u.test(bits[0]) && /^\p{L}/u.test(line) && from === 1 && line.startsWith(bits[0]) && line.includes('@') && parts.length === 1 ? bits.slice(1).join(', ') : t;
+}
+/** City and country only, never the street or building. */
+export function shortPlace(text) {
+  const city = EMIRATES.find((e) => String(text).toLowerCase().includes(e)), country = countryOf(String(text));
+  return [city && city.replace(/\b\w/g, (c) => c.toUpperCase()), country].filter(Boolean).join(', ');
+}
+/** What to suggest in the form for this job title. */
+export function suggestionsFor(title) { const f = target({ title: title || '', similar: [] }).family; return f ? FAMILIES[f] : null; }
+export const familyOf = (title) => target({ title, similar: [] }).family;

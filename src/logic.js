@@ -2,22 +2,26 @@
 // The AI only reads the resume. Grouping, experience and scores are all calculated here.
 
 export const GCC = ['United Arab Emirates', 'Saudi Arabia', 'Qatar', 'Kuwait', 'Bahrain', 'Oman'];
-export const DEFAULT_WEIGHTS = { relevant: 30, duties: 25, software: 15, gcc: 10, education: 10, total: 10 };
+export const EXP_KEYS = ['relevant', 'current', 'total', 'gcc'];
+export const LIST_KEYS = ['work', 'duties', 'skills', 'software', 'education', 'certificates', 'visa', 'location', 'other'];
+export const DEFAULT_WEIGHTS = { relevant: 30, duties: 25, work: 20, skills: 15, current: 15, level: 15, software: 15, gcc: 10, education: 10, total: 10 };
 export const WEIGHT_LABELS = {
   relevant: 'Relevant experience', duties: 'Responsibilities', software: 'Software skills',
+  work: 'Work background', skills: 'Skills', current: 'Years in current company', level: 'Job level (senior, manager)',
   gcc: 'GCC experience', education: 'Education and certificates', total: 'Total experience',
 };
 export const GROUPS = {
   shortlisted: 'Shortlisted', matched: 'Matched, not shortlisted', review: 'Needs Review',
   rejected: 'Rejected', other: 'Other Profile', duplicate: 'Duplicate', failed: 'Failed to Read',
 };
-const EXP_LABELS = { total: 'total experience', relevant: 'relevant experience', gcc: 'GCC experience' };
+const EXP_LABELS = { total: 'total experience', relevant: 'relevant experience', gcc: 'GCC experience', current: 'time in the current company' };
 
 export function blankJob() {
   const exp = (imp) => ({ imp, min: '', max: '' });
   return {
     id: '', title: '', similar: [],
-    total: exp('nice'), relevant: exp('must'), gcc: exp('nice'),
+    total: exp('nice'), relevant: exp('must'), gcc: exp('nice'), current: exp('ignore'),
+    work: { imp: 'nice', items: [] }, skills: { imp: 'nice', items: [] },
     visa: { imp: 'ignore', items: [] }, location: { imp: 'ignore', text: '' },
     education: { imp: 'ignore', text: '' }, certificates: { imp: 'nice', items: [] },
     software: { imp: 'nice', items: [] }, duties: { imp: 'nice', items: [] },
@@ -26,11 +30,17 @@ export function blankJob() {
   };
 }
 
+/** Adds boxes that did not exist yet when a position was saved. */
+export function upgradeJob(old) {
+  const b = blankJob();
+  return { ...b, ...old, weights: { ...b.weights, ...old?.weights } };
+}
+
 const hasMin = (f) => Number(f.min) > 0;
 const hasMax = (f) => Number(f.max) > 0;
 const hasContent = (job, k) => {
   const f = job[k];
-  if (['total', 'relevant', 'gcc'].includes(k)) return hasMin(f) || hasMax(f);
+  if (EXP_KEYS.includes(k)) return hasMin(f) || hasMax(f);
   return f.items ? f.items.length > 0 : !!f.text.trim();
 };
 
@@ -42,7 +52,7 @@ export function requirementList(job) {
   if (on('location')) out.push({ id: 'location', field: 'location', text: `Current location: ${job.location.text.trim()}` });
   if (on('education')) out.push({ id: 'education', field: 'education', text: `Education: ${job.education.text.trim()}` });
   for (const [k, prefix, label] of [['certificates', 'cert', 'Certificate'], ['software', 'soft', 'Software skill'],
-    ['duties', 'duty', 'Has done this work'], ['other', 'other', 'Other requirement']]) {
+    ['duties', 'duty', 'Has done this work'], ['other', 'other', 'Other requirement'], ['skills', 'skill', 'Skill'], ['work', 'field', 'Work background in the jobs']]) {
     if (on(k)) job[k].items.forEach((t, i) => out.push({ id: `${prefix}${i + 1}`, field: k, text: `${label}: ${t}` }));
   }
   return out;
@@ -55,9 +65,9 @@ export const aiSignature = (job) =>
 export function validateJob(job) {
   const errors = [];
   if (!job.title.trim()) errors.push('Enter the job title.');
-  const keys = ['total', 'relevant', 'gcc', 'visa', 'location', 'education', 'certificates', 'software', 'duties', 'other'];
+  const keys = [...EXP_KEYS, ...LIST_KEYS];
   if (!keys.some((k) => job[k].imp === 'must' && hasContent(job, k))) errors.push('Fill in at least one requirement and mark it Must Have.');
-  for (const k of ['total', 'relevant', 'gcc']) {
+  for (const k of EXP_KEYS) {
     const f = job[k];
     if (Number(f.min) < 0 || Number(f.max) < 0) errors.push(`The years for ${EXP_LABELS[k]} cannot be negative.`);
     if (f.imp !== 'ignore' && hasMin(f) && hasMax(f) && Number(f.max) < Number(f.min)) errors.push(`The maximum for ${EXP_LABELS[k]} is lower than the minimum.`);
@@ -73,6 +83,7 @@ function activeWeights(job) {
   return Object.keys(DEFAULT_WEIGHTS).filter((k) => {
     if (!(Number(w[k]) > 0)) return false;
     if (['total', 'relevant', 'gcc'].includes(k)) return job[k].imp !== 'ignore';
+    if (k === 'level') return levelOf(job.title) >= 3;
     if (k === 'education') return ['education', 'certificates'].some((f) => job[f].imp !== 'ignore' && hasContent(job, f));
     return job[k].imp !== 'ignore' && hasContent(job, k);
   });
@@ -94,6 +105,52 @@ function parseMonth(text, isEnd, now) {
 }
 
 const years = (months) => Math.round((months / 12) * 10) / 10;
+
+// ---------- Job level ----------
+
+const LEVEL_WORD = { 1: 'trainee or assistant', 2: 'regular', 3: 'senior or supervisor', 4: 'manager', 5: 'head or director' };
+/** 1 trainee or assistant, 2 regular, 3 senior or supervisor, 4 manager, 5 head or director. */
+export function levelOf(title) {
+  const t = String(title || '').toLowerCase(), has = (re) => new RegExp(`(?<![a-z])(?:${re})(?![a-z])`).test(t);
+  if (has('intern|internship|trainee|apprentice')) return 1;
+  if (has('chief (?!accountant|cook|engineer)|ceo|cfo|coo|cto|cmo|chro|director|vice president|vp|president|head of|general manager|gm|head') && !has('assistant|deputy|head (?:cashier|waiter|cook|nurse)')) return 5;
+  if (has('(?:assistant|deputy|asst\\.?) (?:[a-z]+ )?(?:manager|director|head|gm|general manager)')) return 3;
+  if (has('executive assistant|personal assistant')) return 2;
+  if (has('manager|principal|chief')) return 4;
+  if (has('assistant|asst|junior|jr|helper')) return 1;
+  if (has('senior|sr|supervisor|lead|leader|foreman|in[- ]?charge|superintendent|specialist')) return 3;
+  return 2;
+}
+
+// ---------- Current company ----------
+
+const PLACE_WORDS = /\b(?:llc|l\.l\.c|ltd|limited|pvt|private|fzco|fze|fzc|fz|co|company|group|inc|est|establishment|dmcc|psc|pjsc|dubai|abu dhabi|sharjah|ajman|uae|u\.a\.e|united arab emirates|the|and)\b/g;
+const sameFirm = (a, b) => { const k = (s) => String(s || '').toLowerCase().replace(PLACE_WORDS, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim(); const x = k(a), y = k(b); return !!x && !!y && (x === y || (Math.min(x.length, y.length) > 5 && (x.startsWith(`${y} `) || y.startsWith(`${x} `)))); };
+/** Time in the present company. Promotions inside the same company are counted together. */
+function currentCompany(jobs, now) {
+  const at = jobs.map((j) => ({ j, s: parseMonth(j.start, false, now), e: parseMonth(j.end, true, now) }));
+  const nowM = now.y * 12 + now.m, open = at.filter((x) => x.j.end === 'present');
+  const stay = (first) => {
+    let from = first.s.m, unsure = false, grew = true;
+    while (grew) {
+      grew = false;
+      for (const x of at) {
+        if (x === first || !x.s || !x.e || x.s.m >= from || x.e.m < from - 2) continue;
+        if (sameFirm(x.j.company, first.j.company)) { from = x.s.m; grew = true; } else if (!x.j.company || !first.j.company || x.j.company_guess || first.j.company_guess) unsure = true;
+      }
+    }
+    return { from, unsure };
+  };
+  const none = { years: 0, rated: 0, known: false, claimed: null, fromClaim: false, undated: 0, company: '' };
+  const dated = open.filter((x) => x.s);
+  if (!dated.length) {
+    const last = at.filter((x) => x.s && x.e && x.j.end !== 'present').sort((a, b) => b.e.m - a.e.m)[0];
+    if (open.length || !last) return { ...none, company: open[0]?.j.company || '', why: 'The start date in the current company is not clear' };
+    return { ...none, why: `No current job is shown. The last one was ${last.j.company || last.j.title} for ${years(last.e.m - stay(last).from + 1)} years` };
+  }
+  const best = dated.map((x) => ({ x, ...stay(x) })).sort((a, b) => a.from - b.from)[0], y = years(Math.max(1, nowM - best.from + 1));
+  return { years: y, rated: y, known: true, claimed: null, fromClaim: false, undated: best.unsure ? 1 : 0, company: best.x.j.company, several: dated.length > 1 && dated.some((x) => !sameFirm(x.j.company, best.x.j.company)) };
+}
 
 /** Counts each calendar month once, so overlapping jobs are never added twice. */
 export function experience(an, today = new Date()) {
@@ -140,6 +197,7 @@ export function experience(an, today = new Date()) {
     total: pick(total.size, an.stated_total_years, info.undated),
     relevant: pick(relevantAny.size, an.stated_relevant_years, info.undatedRelevant, relWeighted),
     gcc: pick(gcc.size, an.stated_gcc_years, info.undatedGcc + info.unknownCountry),
+    current: currentCompany(an.jobs, now),
     info,
   };
 }
@@ -176,13 +234,13 @@ export function evaluate(an, job, today = new Date()) {
   const reasons = [], warnings = [], gaps = [];
   let incomplete = false;
 
-  for (const k of ['relevant', 'total', 'gcc']) {
+  for (const k of EXP_KEYS) {
     const f = job[k];
-    if (f.imp === 'ignore') continue;
+    if (f.imp === 'ignore' || (k === 'current' && !hasContent(job, k))) continue;
     const r = checkYears(exp[k], f, exp.info.approx);
     const need = [hasMin(f) ? `at least ${f.min}` : '', hasMax(f) ? `at most ${f.max}` : ''].filter(Boolean).join(' and ');
     const label = EXP_LABELS[k];
-    if (r === 'not_mentioned') { incomplete ||= f.imp === 'must'; warnings.push(`${cap(label)} cannot be worked out from the resume - please confirm`); }
+    if (r === 'not_mentioned') { incomplete ||= f.imp === 'must'; warnings.push(k === 'current' ? `${exp.current.why} - please confirm` : `${cap(label)} cannot be worked out from the resume - please confirm`); }
     else if (r === 'unsure') warnings.push(`${cap(label)} is about ${exp[k].years} years, needed ${need} - please confirm`);
     else if (r !== 'met') {
       const text = `${cap(label)} is ${exp[k].years} years, needed ${need}`;
@@ -197,6 +255,10 @@ export function evaluate(an, job, today = new Date()) {
       if (must) { incomplete = true; warnings.push(`${r.text} - not mentioned, please confirm`); } else gaps.push(`${r.text} - not mentioned`);
     } else if (r.status === 'partial') (must ? warnings : gaps).push(`${r.text} - partly met${r.note ? ` (${r.note})` : ''}`);
   }
+  if (job.current.imp !== 'ignore' && hasContent(job, 'current') && exp.current.several) warnings.push('More than one job is marked as current - please confirm');
+  // A lower job level is a warning, never a rejection: job titles differ a lot between companies.
+  const wantLevel = levelOf(job.title), related = an.jobs.filter((j) => j.relevance !== 'none'), topLevel = Math.max(0, ...related.map((j) => levelOf(j.title)));
+  if (wantLevel >= 3 && topLevel && topLevel < wantLevel) warnings.push(`This position is ${LEVEL_WORD[wantLevel]} level; the highest related job found is ${LEVEL_WORD[topLevel]} level`);
   if (exp.info.badDates) warnings.push('Some job dates do not make sense - please check');
   if (an.hidden_instructions) warnings.push('This resume contains text that tries to instruct the screening tool. It was ignored.');
   if (an.scanned) warnings.push('Read from a scan or photo - check the name, phone and email against the resume');
@@ -220,7 +282,8 @@ export function evaluate(an, job, today = new Date()) {
   };
   const ratios = {
     relevant: yearsRatio(exp.relevant, job.relevant, 5), total: yearsRatio(exp.total, job.total, 10), gcc: yearsRatio(exp.gcc, job.gcc, 5),
-    duties: itemAvg('duties'), software: itemAvg('software'),
+    current: yearsRatio(exp.current, job.current, 5), level: topLevel >= wantLevel ? 1 : topLevel === wantLevel - 1 ? 0.5 : 0,
+    duties: itemAvg('duties'), software: itemAvg('software'), work: itemAvg('work'), skills: itemAvg('skills'),
     education: avg([itemAvg('education'), itemAvg('certificates')].filter((x) => x !== null)),
   };
   const keys = activeWeights(job);

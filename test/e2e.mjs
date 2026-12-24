@@ -166,11 +166,42 @@ const suites = {
     return 'forms, saved positions, duplicates, re-screening and clearing data';
   },
 
+  async pack() {
+    // the boxes of this version, and the Client Pack, on a mix of layouts
+    const use = ['title-dates-right', 'company-first-colon', 'short-experience', 'career-change', 'n-table', 'n-taxi', 'referees-emails'].map((id) => LAYOUTS.find((l) => l.id === id));
+    const files = await Promise.all(use.map(async (l) => ({ name: `${l.id}.docx`, mimeType: '', buffer: await docx(l.text.split('\n').slice(1), [l.text.split('\n')[0]]) })));
+    const { page, errors } = await open({ reply: truth }); page.on('dialog', (d) => d.accept());
+    const on = (k) => page.locator(`input[name=imp-${k}]:checked`).getAttribute('value');
+    for (const k of ['title', 'similar', 'shortlist', 'relevant', 'current', 'total', 'gcc', 'work', 'duties', 'skills', 'software', 'education', 'certificates', 'visa', 'location', 'other']) assert.ok((await page.locator(`#hint-${k}`).textContent()).length > 20, `hint for ${k}`);
+    await page.getByLabel('Job title', { exact: true }).pressSequentially('Accountant'); assert.equal(await page.getByLabel('Job title', { exact: true }).inputValue(), 'Accountant', 'typing is not interrupted');
+    await page.click('[aria-label="Add VAT return filing"]'); await page.waitForSelector('.chip:has-text("VAT return filing")'); assert.equal(await page.locator('[aria-label="Add VAT return filing"]').count(), 0);
+    assert.equal(await on('current'), 'ignore'); await page.getByLabel('Years in current company: At least years').fill('4'); assert.equal(await on('current'), 'must', 'a filled box is not ignored');
+    await page.locator('input[name=imp-current][value=ignore]').locator('..').click(); assert.equal(await on('current'), 'ignore', 'Ignore can still be chosen'); await page.locator('input[name=imp-current][value=must]').locator('..').click();
+    await page.click('[aria-label="Add Visit visa"]'); assert.equal(await on('visa'), 'must'); await page.locator('input[name=imp-visa][value=ignore]').locator('..').click(); assert.equal(await on('visa'), 'ignore');
+    for (const [l, t] of [['Work background', 'VAT related'], ['Skills', 'Leadership']]) { await page.getByLabel(l, { exact: true }).fill(t); await page.keyboard.press('Enter'); }
+    await page.locator('input[name=imp-work][value=must]').locator('..').click(); await page.getByLabel('Relevant experience: At least years').fill('3');
+    await page.screenshot({ path: 'test/output/job2.png', fullPage: true });
+    await page.click('text=Save this position'); await page.click('.actions .main'); await upload(page, files); await page.waitForSelector('text=7 files uploaded'); await page.click('.actions >> text=Continue'); await page.waitForSelector('text=Years in current company'); await page.click('text=Start screening'); await page.waitForSelector('text=All 7 resumes are accounted for');
+    const group = Object.fromEntries((await rowsOf(page)).map((r) => [r.name, r.group]));
+    assert.equal(group['Sanjay Kurup'], 'Shortlisted'); assert.equal(group['Mohammed Irfan Qureshi'], 'Shortlisted'); assert.equal(group['George Philip'], 'Rejected'); assert.equal(group['Maya Fernando'], 'Shortlisted', 'changed role, but in the same company since 2017'); assert.equal(group['Abdul Rahim'], 'Other Profile'); assert.equal(group['Joan Achieng'], 'Shortlisted');
+    await page.screenshot({ path: 'test/output/results2.png', fullPage: true });
+    const read = () => page.evaluate(async () => { const out = {}; const walk = async (d, p) => { for await (const [n, h] of d.entries()) { if (h.kind === 'directory') await walk(h, `${p}${n}/`); else { const b = new Uint8Array(await (await h.getFile()).arrayBuffer()); let s = ''; for (const x of b) s += String.fromCharCode(x); out[p + n] = btoa(s); } } }; await walk(await navigator.storage.getDirectory(), ''); return out; });
+    const make = async (names) => { await page.click('text=Client Pack'); if (names) await page.locator('dialog input[type=checkbox]').first().check(); await page.screenshot({ path: 'test/output/packdialog.png' }); await page.click('text=Create the pack'); await page.waitForSelector('text=Client Pack is ready'); await page.click('text=Done'); };
+    await make(false); const one = Object.keys(await read()); await make(true); const all = await read(), two = Object.keys(all).filter((f) => !one.includes(f));
+    const n = (await count(page)).Shortlisted; for (const list of [one, two]) { assert.equal(list.length, n + 2, list.join()); assert.equal(list.filter((f) => f.includes('/PRIVATE - do not send/')).length, 1); }
+    assert.ok(one.every((f) => !/Sanjay|Joan/.test(f))); assert.ok(two.some((f) => /01 .*Accountant\.docx/.test(f)));
+    for (const f of Object.keys(all).filter((x) => x.includes('/For the client/'))) { const z = await JSZip.loadAsync(Buffer.from(all[f], 'base64')); for (const x of Object.values(z.files).filter((y) => /\.xml$/.test(y.name))) { const t = await x.async('string'); assert.equal(await page.evaluate((s) => new DOMParser().parseFromString(s, 'application/xml').getElementsByTagName('parsererror').length, t), 0, `${f} ${x.name}`); assert.ok(!/@example|50 ?123|7654321/.test(t), f); } }
+    // the saved position keeps the new boxes
+    await page.reload(); await page.click('text=Start a blank form'); await page.getByLabel('Open a saved position').selectOption({ label: 'Accountant' }); assert.equal(await page.getByLabel('Years in current company: At least years').inputValue(), '4'); assert.equal(await page.locator('.chip:has-text("Leadership")').count(), 1);
+    await page.setViewportSize({ width: 390, height: 800 }); assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'no sideways scrolling'); assert.deepEqual(errors, []);
+    return `new boxes, suggestions and Client Pack with ${n} profiles`;
+  },
+
   async ai() {
     // the optional paid method, with speed limits, a server error, a lost connection and a pause
     let down = false; const hit = new Set();
     const { page, errors, calls } = await open({ reply: async (c) => {
-      if (/hiring form/.test(c.body.system[0].text)) return { data: { title: 'HSE Manager', similar: [], total_min: 8, total_max: null, relevant_min: 5, gcc_min: null, visa: [], location: 'Dubai', education: '', certificates: ['NEBOSH'], software: [], duties: ['Site inspections'], other: [], must_have: ['relevant', 'certificates'] } };
+      if (/hiring form/.test(c.body.system[0].text)) return { data: { title: 'HSE Manager', similar: [], total_min: 8, total_max: null, relevant_min: 5, gcc_min: null, current_min: 4, skills: ['Leadership'], work: ['Construction'], visa: [], location: 'Dubai', education: '', certificates: ['NEBOSH'], software: [], duties: ['Site inspections'], other: [], must_have: ['relevant', 'certificates'] } };
       if (down) return { abort: true }; await new Promise((r) => setTimeout(r, 60));
       const id = c.person?.id; if (['06', '08'].includes(id) && !hit.has(id)) { hit.add(id); return { status: id === '06' ? 429 : 500, headers: { 'retry-after': '0' }, json: { type: 'error', error: { type: 'api_error', message: 'x' } } }; }
       if (id === '10' && !hit.has(id)) { hit.add(id); return { stop: 'schema_enforcement_failed', data: '{"cut' }; }

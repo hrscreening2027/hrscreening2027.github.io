@@ -1,6 +1,6 @@
 // Saves the shortlisted resumes and an Excel report covering every candidate.
 import JSZip from 'jszip';
-import { GROUP_WORD, GROUPS, shortlistNames, requirementList, safeName, WEIGHT_LABELS } from './logic.js';
+import { GROUP_WORD, GROUPS, shortlistNames, requirementList, safeName, WEIGHT_LABELS, EXP_KEYS } from './logic.js';
 
 const esc = (s) => String(s ?? '').replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').slice(0, 32000);
 const col = (i) => (i >= 26 ? String.fromCharCode(64 + Math.floor(i / 26)) : '') + String.fromCharCode(65 + (i % 26));
@@ -11,7 +11,7 @@ function sheetXml(rows, widths, table) {
   };
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${table ? '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' : ''}<cols>${widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${rows.map((r, i) => `<row r="${i + 1}">${r.map((v, c) => cell(v, i, c)).join('')}</row>`).join('')}</sheetData>${table ? `<autoFilter ref="A1:${col(rows[0].length - 1)}${rows.length}"/>` : ''}</worksheet>`;
 }
-async function workbook(sheets) {
+export async function workbook(sheets) {
   const z = new JSZip();
   const X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
   const main = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
@@ -33,17 +33,17 @@ export function buildReport(job, result, today = new Date()) {
   const said = (r, k) => (r.an ? r.an[k] || 'Not mentioned' : '');
   const reqs = requirementList(job);
   const WORD = { met: 'Yes', partial: 'Partly', not_met: 'No', not_mentioned: 'Not mentioned' };
-  const head = ['Group', 'Rank', 'Rating (1-10)', 'Name', 'Phone', 'Email', 'Profession found', 'Relevant years', 'Total years', 'GCC years', 'Visa', 'Location', 'Nationality', 'Reason', 'Please confirm', 'Strengths', 'Gaps', 'Checked twice', ...reqs.map((r) => r.text), 'File name'];
+  const head = ['Group', 'Rank', 'Rating (1-10)', 'Name', 'Phone', 'Email', 'Profession found', 'Relevant years', 'Total years', 'GCC years', 'Years in current company', 'Visa', 'Location', 'Nationality', 'Reason', 'Please confirm', 'Strengths', 'Gaps', 'Checked twice', ...reqs.map((r) => r.text), 'File name'];
   const rows = inReportOrder(result.rows).map((r) => [
-    GROUP_WORD[r.group], r.rank ?? '', r.score ?? '', r.an?.name || '', r.an?.phone || '', r.an?.email || '', r.an?.profession || '', y(r, 'relevant'), y(r, 'total'), y(r, 'gcc'),
+    GROUP_WORD[r.group], r.rank ?? '', r.score ?? '', r.an?.name || '', r.an?.phone || '', r.an?.email || '', r.an?.profession || '', y(r, 'relevant'), y(r, 'total'), y(r, 'gcc'), y(r, 'current'),
     said(r, 'visa'), said(r, 'location'), said(r, 'nationality'), r.reason, r.warnings.join('\n'), (r.ev?.strengths || []).join('\n'), (r.ev?.gaps || []).join('\n'), r.checked ? 'Yes' : 'No',
     ...reqs.map((q) => WORD[r.ev?.reqs.find((x) => x.id === q.id)?.status] || ''), r.rec.path || r.rec.fileName,
   ]);
-  const widths = [16, 7, 12, 24, 18, 28, 22, 10, 10, 10, 18, 20, 14, 44, 44, 36, 36, 10, ...reqs.map(() => 18), 36];
+  const widths = [16, 7, 12, 24, 18, 28, 22, 10, 10, 10, 12, 18, 20, 14, 44, 44, 36, 36, 10, ...reqs.map(() => 18), 36];
   const IMP = { must: 'Must Have', nice: 'Nice to Have', ignore: 'Ignored' };
   const setup = [['ACCEL HR - Resume screening report'], ['Position', job.title], ['Date', today.toLocaleDateString('en-GB')], ['Resumes uploaded', result.uploaded],
     ...ORDER.map((g) => [GROUPS[g], result.counts[g]]), [''], ['Requirement', 'Importance'],
-    ...['relevant', 'total', 'gcc'].filter((k) => job[k].imp !== 'ignore').map((k) => [`${WEIGHT_LABELS[k]}: ${[job[k].min && `at least ${job[k].min} years`, job[k].max && `at most ${job[k].max} years`].filter(Boolean).join(', ') || 'any'}`, IMP[job[k].imp]]),
+    ...EXP_KEYS.filter((k) => job[k].imp !== 'ignore').map((k) => [`${WEIGHT_LABELS[k]}: ${[job[k].min && `at least ${job[k].min} years`, job[k].max && `at most ${job[k].max} years`].filter(Boolean).join(', ') || 'any'}`, IMP[job[k].imp]]),
     ...reqs.map((r) => [r.text, IMP[job[r.field].imp]]), [''], ['Ratings help you decide. Please read the resume before making a decision about a person.']];
   return workbook([{ name: 'All candidates', rows: [head, ...rows], widths, table: true }, { name: 'Summary', rows: setup, widths: [50, 22] }]);
 }
@@ -58,10 +58,10 @@ export async function bundle(job, result, getFile) {
     files.push({ name: names[i], blob });
   }
   files.push({ name: 'Screening report - all candidates.xlsx', blob: await buildReport(job, result) });
-  const d = new Date(), p = (n) => String(n).padStart(2, '0');
-  const folder = `${safeName(job.title)} shortlist ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}`;
-  return { folder, files, count: rows.length };
+  return { folder: `${safeName(job.title)} shortlist ${stamp(new Date())}`, files, count: rows.length };
 }
+
+export const stamp = (d, p = (n) => String(n).padStart(2, '0')) => `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}`;
 
 const exists = async (dir, name) => { try { await dir.getDirectoryHandle(name); return true; } catch (e) { if (e.name === 'NotFoundError') return false; if (e.name === 'TypeMismatchError') return true; throw e; } };
 
@@ -71,7 +71,10 @@ export async function saveToFolder(dir, { folder, files }) {
   for (let i = 2; await exists(dir, name); i++) name = `${folder} (${i})`;
   const sub = await dir.getDirectoryHandle(name, { create: true });
   for (const f of files) {
-    const h = await sub.getFileHandle(f.name, { create: true });
+    const path = f.name.split('/'), file = path.pop();
+    let at = sub;
+    for (const d of path) at = await at.getDirectoryHandle(d, { create: true });
+    const h = await at.getFileHandle(file, { create: true });
     const w = await h.createWritable();
     await w.write(f.blob); await w.close();
     if ((await h.getFile()).size !== f.blob.size) throw new Error(`${f.name} was not saved completely`);

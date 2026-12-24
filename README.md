@@ -1,6 +1,6 @@
 # ACCEL HR Resume Screening
 
-A free tool that screens a batch of resumes for one position, rates suitable candidates from 1 to 10 and saves the shortlist.
+A free tool that screens a batch of resumes for one position, rates suitable candidates from 1 to 10 and saves the shortlist or a client pack without contact details.
 See [USER-GUIDE.md](USER-GUIDE.md) for how to use it.
 
 **Open the app: https://hrscreening2027.github.io**
@@ -12,7 +12,7 @@ Optional, off by default: a user can choose Claude AI in Settings with their own
 ```
 npm install
 npm run build      # builds the page
-npm test           # screening rules and 32 resume styles
+npm test           # screening rules, resume styles, professions and Client Pack privacy
 npm run samples    # creates 38 fictional test files
 npm run test:app   # reads designed PDFs and drives the app in Chrome
 node serve.mjs     # opens the app at http://localhost:4173
